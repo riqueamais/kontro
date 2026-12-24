@@ -484,6 +484,13 @@ jobs:
           $arquivos += (Resolve-Path $manifestoNome).Path
 
           if ($canal -eq "estavel") {
+            # Se o run caiu depois daqui, a release ja existe e so falta conferir: criar
+            # outra vez recusaria o numero e a reexecucao nunca terminaria.
+            $rascunho = gh release view $tag --json isDraft --jq .isDraft 2>$null
+            if ($LASTEXITCODE -eq 0 -and $rascunho -eq "false") {
+              Write-Host "A $tag ja esta publicada. Falta so conferir."
+              exit 0
+            }
             gh release create $tag $arquivos `
               --target "${{ github.sha }}" `
               --title "Kontro $tag" `
