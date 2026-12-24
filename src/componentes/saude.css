@@ -57,3 +57,19 @@
   transition: width var(--motion-slow) var(--curva);
 }
 
+@media (forced-colors: active) {
+  .saude .trilho {
+    border: 1px solid CanvasText;
+    height: 5px;
+  }
+
+  .saude .trilho span {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
+  .saude .veredito::before {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}

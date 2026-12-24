@@ -106,7 +106,7 @@ export function Painel() {
     const parar = listen("kontro://painel-fechar", fechar);
 
     const aoTeclar = (e: KeyboardEvent) => {
-      if (e.key === "Escape") fechar();
+      if (e.key === "Escape" && !e.defaultPrevented) fechar();
     };
     window.addEventListener("keydown", aoTeclar);
 
@@ -214,7 +214,7 @@ export function Painel() {
                     setSalvando(true);
                     setErroAoSalvar(false);
                     try {
-                      await salvar(cfg, { OverlayMode: modo });
+                      await salvar({ OverlayMode: modo });
                     } catch {
                       setErroAoSalvar(true);
                     } finally {

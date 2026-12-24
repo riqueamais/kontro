@@ -148,22 +148,38 @@ export interface Limiares {
 
 export const LIMIARES_PADRAO: Limiares = { critico: 10, aviso: 20 };
 
+export type Faixa = "critica" | "baixa" | "cheia";
+
+const COR_DA_FAIXA: Record<Faixa, string> = {
+  critica: "var(--red)",
+  baixa: "var(--amber)",
+  cheia: "var(--accent-green)",
+};
+
+export const NOME_DA_FAIXA: Record<Faixa, string> = {
+  critica: "carga crítica",
+  baixa: "carga baixa",
+  cheia: "com folga",
+};
+
+export function faixaDoNumero(carga: number, limiares: Limiares): Faixa {
+  if (carga <= limiares.critico) return "critica";
+  if (carga <= limiares.aviso) return "baixa";
+  return "cheia";
+}
+
 export function corDoAnel(estado: Estado, limiares: Limiares = LIMIARES_PADRAO): string {
   if (estado.girando || estado.via === "Desligado" || estado.preenchimento === null) {
     return "var(--gray)";
   }
-  if (estado.preenchimento < limiares.critico) return "var(--red)";
-  if (estado.preenchimento < limiares.aviso) return "var(--amber)";
-  return "var(--accent-green)";
+  return COR_DA_FAIXA[faixaDoNumero(estado.preenchimento, limiares)];
 }
 
 export function faixaDaCarga(estado: Estado, limiares: Limiares = LIMIARES_PADRAO): string {
   if (estado.girando) return "no cabo";
   if (estado.via === "Desligado") return "desligado";
   if (estado.preenchimento === null) return "sem leitura";
-  if (estado.preenchimento < limiares.critico) return "carga crítica";
-  if (estado.preenchimento < limiares.aviso) return "carga baixa";
-  return "com folga";
+  return NOME_DA_FAIXA[faixaDoNumero(estado.preenchimento, limiares)];
 }
 
 export function useTema(): string {

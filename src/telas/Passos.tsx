@@ -67,6 +67,7 @@ export function Passos({ aoTerminar }: { aoTerminar: () => void }) {
 
   useEffect(() => {
     const aoTeclar = (evento: KeyboardEvent) => {
+      if (evento.defaultPrevented) return;
       if (evento.key === "ArrowRight") setPasso((p) => Math.min(p + 1, TOTAL - 1));
       if (evento.key === "ArrowLeft") setPasso((p) => Math.max(p - 1, 0));
       if (evento.key === "Enter" && evento.target === document.body) avancar.current?.click();
@@ -83,7 +84,7 @@ export function Passos({ aoTerminar }: { aoTerminar: () => void }) {
   if (!cfg) return null;
 
   const terminar = () => {
-    if (!cfg.FirstRunDone) salvar(cfg, { FirstRunDone: true });
+    if (!cfg.FirstRunDone) void salvar({ FirstRunDone: true });
     aoTerminar();
   };
 
@@ -302,7 +303,7 @@ function folha(passo: number, { cfg, solta, recusados, estado, pouso }: Contexto
               valor={cfg.WarnThreshold}
               rotulo={(v) => `${v}%`}
               aoMudar={(aviso) =>
-                void salvar(cfg, {
+                void salvar({
                   WarnThreshold: aviso,
                   CriticalThreshold: Math.min(cfg.CriticalThreshold, aviso - 1),
                 })
@@ -314,7 +315,7 @@ function folha(passo: number, { cfg, solta, recusados, estado, pouso }: Contexto
               opcoes={LIMIARES_CRITICOS.filter((c) => c < cfg.WarnThreshold)}
               valor={cfg.CriticalThreshold}
               rotulo={(v) => `${v}%`}
-              aoMudar={(CriticalThreshold) => void salvar(cfg, { CriticalThreshold })}
+              aoMudar={(CriticalThreshold) => void salvar({ CriticalThreshold })}
             />
           </Linha>
         </>
@@ -347,7 +348,7 @@ function folha(passo: number, { cfg, solta, recusados, estado, pouso }: Contexto
           >
             <Chave
               ligado={cfg.StartWithWindows}
-              aoTrocar={(v) => salvar(cfg, { StartWithWindows: v })}
+              aoTrocar={(v) => void salvar({ StartWithWindows: v })}
             />
           </Linha>
         </>
@@ -359,13 +360,15 @@ function ComoSoltar({ cfg, recusados }: { cfg: Config; recusados: Recusa[] }) {
   if (!cfg.OverlayShortcutEnabled) {
     return (
       <>
-        Os atalhos estão desligados; dá para ligar em Configurações &gt; Atalhos, e o botão Soltar
-        de lá solta ela de novo.
+        Os atalhos estão desligados; dá para ligar em Configurações &gt; Pílula e atalhos, e o
+        botão Soltar de lá solta ela de novo.
       </>
     );
   }
   if (recusados.some((r) => r.atalho === "Mover")) {
-    return <>O Windows recusou esse atalho; escolha outro em Configurações &gt; Atalhos.</>;
+    return (
+      <>O Windows recusou esse atalho; escolha outro em Configurações &gt; Pílula e atalhos.</>
+    );
   }
   return (
     <>
