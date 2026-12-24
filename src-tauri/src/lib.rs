@@ -712,7 +712,7 @@ fn atualizar_bandeja(
 
     marcar_pilula_no_menu(app);
     if let Some(menus) = app.try_state::<MenusDaBandeja>() {
-        let linha = format!("{} · {}", estado.nome, modelo::resumo_do_estado(estado, limiares));
+        let linha = bandeja::linha_do_menu(estado, limiares);
         if menus.estado.text().ok().as_deref() != Some(linha.as_str()) {
             let _ = menus.estado.set_text(linha);
         }
