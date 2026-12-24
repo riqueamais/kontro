@@ -25,6 +25,7 @@ mod tela;
 mod tempo;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -1014,22 +1015,22 @@ fn icone_do_jogo(compartilhado: tauri::State<Arc<Compartilhado>>, nome: String) 
         .find(|j| j.nome == nome)
         .map(|j| j.caminho.clone());
 
-    let uri = caminho
-        .map(std::path::PathBuf::from)
-        .filter(|c| c.exists())
-        .and_then(|c| icone_do_jogo::como_uri(&c));
+    let uri =
+        caminho.map(PathBuf::from).filter(|c| c.exists()).and_then(|c| icone_do_jogo::como_uri(&c));
 
     compartilhado.icones.lock().unwrap().insert(nome, uri.clone());
     uri
 }
 
 #[tauri::command]
-fn salvar_cartao(png: String) -> Result<String, String> {
+fn salvar_cartao(app: AppHandle, png: String) -> Result<String, String> {
     let bytes = de_base64(&png).ok_or("a imagem veio ilegível")?;
 
-    let pasta = std::env::var("USERPROFILE")
-        .map(|casa| std::path::PathBuf::from(casa).join("Downloads"))
-        .map_err(|_| "não achei a pasta Downloads")?;
+    let pasta = pasta_de_downloads(
+        app.path().download_dir().ok(),
+        std::env::var_os("USERPROFILE").map(PathBuf::from),
+    )
+    .ok_or("não achei a pasta Downloads")?;
     std::fs::create_dir_all(&pasta).map_err(|_| "não deu para gravar em Downloads")?;
 
     let destino = pasta.join(format!("kontro-{}.png", tempo::agora()));
@@ -1038,6 +1039,10 @@ fn salvar_cartao(png: String) -> Result<String, String> {
     let _ = std::process::Command::new("explorer").arg("/select,").arg(&destino).spawn();
 
     Ok(destino.to_string_lossy().to_string())
+}
+
+fn pasta_de_downloads(do_windows: Option<PathBuf>, casa: Option<PathBuf>) -> Option<PathBuf> {
+    do_windows.or_else(|| casa.map(|c| c.join("Downloads")))
 }
 
 fn de_base64(texto: &str) -> Option<Vec<u8>> {
@@ -1278,6 +1283,15 @@ fn esconder_janela(app: AppHandle, rotulo: String) {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn a_pasta_downloads_e_a_que_o_windows_informa() {
+        let movida = PathBuf::from(r"D:\Downloads");
+        let casa = PathBuf::from(r"C:\Users\ana");
+        assert_eq!(pasta_de_downloads(Some(movida.clone()), Some(casa.clone())), Some(movida));
+        assert_eq!(pasta_de_downloads(None, Some(casa.clone())), Some(casa.join("Downloads")));
+        assert_eq!(pasta_de_downloads(None, None), None);
+    }
 
     #[test]
     fn o_base64_que_o_front_manda_volta_a_ser_bytes() {
