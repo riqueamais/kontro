@@ -321,16 +321,86 @@ pub fn executar() {
         .build(tauri::generate_context!())
         .expect("não foi possível iniciar o Kontro");
 
-    app.run(move |app, evento| {
-        if !matches!(evento, tauri::RunEvent::Exit) {
-            return;
+    let saida = Arc::new(Saida::default());
+    app.run(move |app, evento| match evento {
+        tauri::RunEvent::ExitRequested { code, api, .. } => match saida.pedir() {
+            PassoDaSaida::Sair => {}
+            PassoDaSaida::Esperar => api.prevent_exit(),
+            PassoDaSaida::Gravar => {
+                api.prevent_exit();
+                guardar_geometria(app);
+                sumir_da_vista(app);
+                let (app, envio, saida) = (app.clone(), ao_encerrar.clone(), saida.clone());
+                std::thread::spawn(move || {
+                    pedir_ao_ciclo(&envio, Pedido::Encerrar, ESPERA_PELO_CICLO);
+                    saida.concluir();
+                    app.exit(code.unwrap_or(0));
+                });
+            }
+        },
+        tauri::RunEvent::Exit if !saida.concluida() => {
+            guardar_geometria(app);
+            pedir_ao_ciclo(&ao_encerrar, Pedido::Encerrar, ESPERA_AO_DESLIGAR_O_WINDOWS);
         }
-        guardar_geometria(app);
-        let (feito, esperar) = mpsc::channel();
-        if ao_encerrar.send(Pedido::Encerrar(feito)).is_ok() {
-            let _ = esperar.recv_timeout(Duration::from_secs(3));
-        }
+        _ => {}
     });
+}
+
+const ESPERA_PELO_CICLO: Duration = Duration::from_secs(15);
+
+const ESPERA_AO_DESLIGAR_O_WINDOWS: Duration = Duration::from_secs(3);
+
+#[derive(Debug, PartialEq, Eq)]
+enum PassoDaSaida {
+    Gravar,
+    Esperar,
+    Sair,
+}
+
+#[derive(Default)]
+struct Saida {
+    pedida: AtomicBool,
+    gravada: AtomicBool,
+}
+
+impl Saida {
+    fn pedir(&self) -> PassoDaSaida {
+        if self.concluida() {
+            PassoDaSaida::Sair
+        } else if self.pedida.swap(true, Ordering::SeqCst) {
+            PassoDaSaida::Esperar
+        } else {
+            PassoDaSaida::Gravar
+        }
+    }
+
+    fn concluir(&self) {
+        self.gravada.store(true, Ordering::SeqCst);
+    }
+
+    fn concluida(&self) -> bool {
+        self.gravada.load(Ordering::SeqCst)
+    }
+}
+
+fn pedir_ao_ciclo(
+    envio: &mpsc::Sender<Pedido>,
+    pedido: fn(mpsc::Sender<()>) -> Pedido,
+    espera: Duration,
+) -> bool {
+    let (feito, esperar) = mpsc::channel();
+    envio.send(pedido(feito)).is_ok() && esperar.recv_timeout(espera).is_ok()
+}
+
+fn sumir_da_vista(app: &AppHandle) {
+    for rotulo in [janelas::PRINCIPAL, janelas::PAINEL] {
+        if let Some(janela) = app.get_webview_window(rotulo) {
+            let _ = janela.hide();
+        }
+    }
+    if let Some(bandeja) = app.tray_by_id("kontro") {
+        let _ = bandeja.set_visible(false);
+    }
 }
 
 fn iniciar_ciclo(
@@ -1301,6 +1371,34 @@ fn esconder_janela(app: AppHandle, rotulo: String) {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn a_saida_segura_o_primeiro_pedido_e_libera_depois_de_gravar() {
+        let saida = Saida::default();
+        assert_eq!(saida.pedir(), PassoDaSaida::Gravar);
+        assert_eq!(saida.pedir(), PassoDaSaida::Esperar);
+        assert!(!saida.concluida());
+        saida.concluir();
+        assert_eq!(saida.pedir(), PassoDaSaida::Sair);
+    }
+
+    #[test]
+    fn quem_pede_ao_ciclo_espera_a_gravacao_terminar() {
+        let (envio, pedidos) = mpsc::channel::<Pedido>();
+        let gravou = Arc::new(AtomicBool::new(false));
+        let marca = gravou.clone();
+        let ciclo = std::thread::spawn(move || {
+            if let Ok(Pedido::Encerrar(feito)) = pedidos.recv() {
+                std::thread::sleep(Duration::from_millis(50));
+                marca.store(true, Ordering::SeqCst);
+                let _ = feito.send(());
+            }
+        });
+        assert!(pedir_ao_ciclo(&envio, Pedido::Encerrar, Duration::from_secs(5)));
+        assert!(gravou.load(Ordering::SeqCst));
+        let _ = ciclo.join();
+        assert!(!pedir_ao_ciclo(&envio, Pedido::Encerrar, Duration::from_secs(5)));
+    }
 
     #[test]
     fn a_pasta_downloads_e_a_que_o_windows_informa() {
