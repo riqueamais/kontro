@@ -191,6 +191,7 @@ pub fn executar() {
             ler_agora,
             versao_do_app,
             icone_do_jogo,
+            abrir_guia,
             salvar_cartao,
             windows_no_claro,
             ultima_verificacao,
@@ -1235,6 +1236,17 @@ fn de_base64(texto: &str) -> Option<Vec<u8>> {
     }
 
     Some(saida)
+}
+
+#[tauri::command]
+async fn abrir_guia(chave: String) -> Result<(), String> {
+    let link = dispositivo::receptores::guias::link(&chave).ok_or("este guia não tem link")?;
+    tauri::async_runtime::spawn_blocking(move || sistema::abrir_no_navegador(link))
+        .await
+        .ok()
+        .filter(|abriu| *abriu)
+        .map(|_| ())
+        .ok_or_else(|| "não deu para abrir o navegador".to_string())
 }
 
 #[tauri::command]
