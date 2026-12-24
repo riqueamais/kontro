@@ -247,8 +247,10 @@ impl Orquestrador {
                     self.conexoes_a_avisar.insert(chave.clone(), Instant::now());
                 }
                 Transicao::Avisar(assunto) => {
-                    self.conexoes_a_avisar.remove(chave);
-                    enfileirar(&mut self.fila, chave, assunto);
+                    let sem_anuncio = self.conexoes_a_avisar.remove(chave).is_some();
+                    if !(sem_anuncio && era_so_o_receptor(antes, agora)) {
+                        enfileirar(&mut self.fila, chave, assunto);
+                    }
                 }
             }
         }
@@ -339,6 +341,10 @@ fn transicao(antes: Ligacao, depois: Ligacao) -> Transicao {
         (Via::Desligado, _) => Transicao::EsperarACarga,
         _ => Transicao::Avisar(AvisoDeLigacao::TrocouDeVia),
     }
+}
+
+fn era_so_o_receptor(antes: Ligacao, depois: Ligacao) -> bool {
+    antes.incerta && depois.via == Via::Desligado
 }
 
 fn na_abertura(primeira: &mut Option<Instant>, agora: Instant) -> bool {
@@ -585,6 +591,15 @@ mod testes {
         assert_eq!(transicao(DESLIGADO, por_usb), Transicao::EsperarACarga);
         assert_eq!(transicao(por_usb, DESLIGADO), Transicao::Avisar(Desconectou));
         assert_eq!(transicao(certa(Via::Bluetooth), por_usb), Transicao::Avisar(TrocouDeVia));
+    }
+
+    #[test]
+    fn receptor_que_se_revela_vazio_nao_desconectou_ninguem() {
+        let por_usb = Ligacao { via: Via::Cabo, incerta: true };
+        let sem_fio = Ligacao { via: Via::SemFio, incerta: false };
+        assert!(era_so_o_receptor(por_usb, DESLIGADO));
+        assert!(!era_so_o_receptor(sem_fio, DESLIGADO));
+        assert!(!era_so_o_receptor(por_usb, sem_fio));
     }
 
     #[test]
