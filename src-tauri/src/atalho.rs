@@ -94,6 +94,22 @@ pub fn aplicar(app: &AppHandle, cfg: &Settings) -> Vec<Recusa> {
     recusas
 }
 
+pub fn devolver_as_invalidas(novas: &mut Settings, anterior: &Settings) -> Vec<Recusa> {
+    let campos = [
+        (Atalho::Mostrar, &mut novas.overlay_shortcut, &anterior.overlay_shortcut),
+        (Atalho::Mover, &mut novas.overlay_move_shortcut, &anterior.overlay_move_shortcut),
+    ];
+
+    let mut recusas = Vec::new();
+    for (atalho, campo, antes) in campos {
+        if combinacao(campo).is_none() {
+            let recusada = std::mem::replace(campo, antes.clone());
+            recusas.push(Recusa { atalho, combinacao: recusada, motivo: Motivo::Invalida });
+        }
+    }
+    recusas
+}
+
 pub fn aplicar_sem_perder_o_anterior(
     app: &AppHandle,
     novas: &mut Settings,
@@ -175,6 +191,36 @@ fn alternar_ajuste(app: &AppHandle) {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn a_tecla_que_o_windows_nao_aceita_devolve_o_atalho_de_antes() {
+        let anterior =
+            Settings { overlay_shortcut: "Ctrl+Alt+KeyP".to_string(), ..Default::default() };
+        let mut novas =
+            Settings { overlay_shortcut: "Ctrl+Alt+IntlRo".to_string(), ..Default::default() };
+
+        let recusas = devolver_as_invalidas(&mut novas, &anterior);
+        novas.ajustar();
+
+        assert_eq!(novas.overlay_shortcut, "Ctrl+Alt+KeyP");
+        assert_eq!(
+            recusas,
+            vec![Recusa {
+                atalho: Atalho::Mostrar,
+                combinacao: "Ctrl+Alt+IntlRo".to_string(),
+                motivo: Motivo::Invalida,
+            }]
+        );
+    }
+
+    #[test]
+    fn atalho_que_serve_passa_sem_recusa() {
+        let anterior = Settings::default();
+        let mut novas =
+            Settings { overlay_move_shortcut: "Ctrl+Alt+Digit4".to_string(), ..Default::default() };
+        assert!(devolver_as_invalidas(&mut novas, &anterior).is_empty());
+        assert_eq!(novas.overlay_move_shortcut, "Ctrl+Alt+Digit4");
+    }
 
     #[test]
     fn combinacao_sem_modificador_nao_serve_como_atalho_global() {

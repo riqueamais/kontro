@@ -955,22 +955,23 @@ fn salvar_configuracoes(
         }
     }
 
+    let anterior = compartilhado.config.lock().unwrap().clone();
+    let mut recusas = atalho::devolver_as_invalidas(&mut novas, &anterior);
     novas.ajustar();
 
-    {
-        let anterior = compartilhado.config.lock().unwrap().clone();
-        let recusas = atalho::aplicar_sem_perder_o_anterior(&app, &mut novas, &anterior);
-        let _ = app.emit("kontro://atalhos", &recusas);
-        *compartilhado.atalhos_recusados.lock().unwrap() = recusas;
+    for recusa in atalho::aplicar_sem_perder_o_anterior(&app, &mut novas, &anterior) {
+        if !recusas.iter().any(|r| r.atalho == recusa.atalho) {
+            recusas.push(recusa);
+        }
     }
+    *compartilhado.atalhos_recusados.lock().unwrap() = recusas.clone();
+    let _ = app.emit("kontro://atalhos", &recusas);
 
     novas.salvar();
+    *compartilhado.config.lock().unwrap() = novas.clone();
 
-    {
-        let anterior = compartilhado.config.lock().unwrap().theme;
-        if novas.theme != anterior {
-            janelas::vestir_material(&app, &novas);
-        }
+    if novas.theme != anterior.theme {
+        janelas::vestir_material(&app, &novas);
     }
 
     if !*compartilhado.sobreposicao_solta.lock().unwrap() {
@@ -979,7 +980,6 @@ fn salvar_configuracoes(
 
     let _ = app.emit("kontro://config", &novas);
 
-    *compartilhado.config.lock().unwrap() = novas.clone();
     Salvo { config: novas, recusadas }
 }
 
