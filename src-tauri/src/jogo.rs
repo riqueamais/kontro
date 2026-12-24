@@ -20,6 +20,28 @@ const FORA: &[&str] = &[
     "textinputhost.exe",
     "lockapp.exe",
     "dwm.exe",
+    "taskmgr.exe",
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "opera.exe",
+    "brave.exe",
+    "vivaldi.exe",
+    "arc.exe",
+    "vlc.exe",
+    "mpc-hc.exe",
+    "mpc-hc64.exe",
+    "mpc-be64.exe",
+    "mpv.exe",
+    "potplayermini64.exe",
+    "wmplayer.exe",
+    "microsoft.media.player.exe",
+    "powerpnt.exe",
+    "zoom.exe",
+    "ms-teams.exe",
+    "discord.exe",
+    "ts3client_win64.exe",
+    "teamspeak.exe",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,6 +199,13 @@ mod testes {
         assert!(ignorado(Path::new(r"D:\Kontro\kontro.exe")));
         assert!(ignorado(Path::new(r"C:\Windows\explorer.exe")));
         assert!(!ignorado(Path::new(r"D:\Games\eldenring.exe")));
+    }
+
+    #[test]
+    fn navegador_player_e_reuniao_em_tela_cheia_nao_sao_jogo() {
+        for programa in ["chrome.exe", "msedge.exe", "Brave.exe", "VLC.exe", "POWERPNT.EXE"] {
+            assert!(ignorado(&Path::new(r"C:\Programas").join(programa)), "{programa}");
+        }
     }
 
     #[test]
