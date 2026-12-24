@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -7,9 +7,9 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::configuracoes::{Limiares, OverlayMode, Settings};
 use crate::janelas;
-use crate::modelo::{EstadoDoControle, Via};
+use crate::modelo::{descrever_autonomia, EstadoDoControle, Via};
+use crate::monitor::ESPERA_DE_CONFIRMACAO_MS;
 use crate::tela;
-use crate::tempo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum AvisoDeLigacao {
@@ -18,9 +18,16 @@ pub enum AvisoDeLigacao {
     TrocouDeVia,
 }
 
-const ESPERA_DO_AVISO_MS: i64 = 10_000;
+const DOIS_CICLOS_MS: u64 = 4_000;
 
-const CARENCIA_DA_ABERTURA_MS: i64 = 6_000;
+const ESPERA_DO_AVISO: Duration = Duration::from_secs(10);
+
+const ESPERA_DO_AVISO_POR_BLUETOOTH: Duration =
+    Duration::from_millis(ESPERA_DE_CONFIRMACAO_MS as u64 + DOIS_CICLOS_MS);
+
+const CARENCIA_DA_ABERTURA: Duration = Duration::from_secs(6);
+
+const TEMPO_DE_UM_AVISO_NA_TELA: Duration = Duration::from_millis(4_300);
 
 const INTERVALO_ENTRE_REAFIRMACOES: Duration = Duration::from_secs(1);
 
@@ -33,23 +40,44 @@ struct Topo {
     desistiu: bool,
 }
 
+#[derive(Default)]
+struct JaAvisado {
+    limiares: Vec<i32>,
+    tempo: Option<(i32, i32)>,
+}
+
+#[derive(Debug, PartialEq)]
+enum AvisoDeCarga {
+    Limiar(i32),
+    Tempo(i64),
+}
+
+#[derive(Debug, PartialEq)]
+enum Transicao {
+    Nenhuma,
+    EsperarACarga,
+    Avisar(AvisoDeLigacao),
+}
+
 pub struct Orquestrador {
-    aberto_em: i64,
-    anterior: Option<(String, Via)>,
-    conexao_a_avisar: Option<i64>,
-    avisados: HashMap<String, Vec<i32>>,
-    ultimo_percentual: HashMap<String, i32>,
+    aberto_em: Instant,
+    vias: HashMap<String, Via>,
+    conexoes_a_avisar: HashMap<String, Instant>,
+    fila: VecDeque<(String, AvisoDeLigacao)>,
+    na_tela: Option<(String, Instant)>,
+    avisados: HashMap<String, JaAvisado>,
     topo: Topo,
 }
 
 impl Orquestrador {
     pub fn novo() -> Self {
         Orquestrador {
-            aberto_em: tempo::agora(),
-            anterior: None,
-            conexao_a_avisar: None,
+            aberto_em: Instant::now(),
+            vias: HashMap::new(),
+            conexoes_a_avisar: HashMap::new(),
+            fila: VecDeque::new(),
+            na_tela: None,
             avisados: HashMap::new(),
-            ultimo_percentual: HashMap::new(),
             topo: Topo::default(),
         }
     }
@@ -107,18 +135,21 @@ impl Orquestrador {
     pub fn reavaliar(
         &mut self,
         app: &AppHandle,
-        estado: &EstadoDoControle,
+        principal: &EstadoDoControle,
+        todos: &[EstadoDoControle],
         cfg: &Settings,
         mao: Option<bool>,
         solta: bool,
         tela_cheia: bool,
         previa: bool,
     ) {
-        self.sobreposicao(app, estado, cfg, mao, solta, tela_cheia, previa);
+        self.sobreposicao(app, principal, cfg, mao, solta, tela_cheia, previa);
         self.reafirmar_topo(app);
-        self.transicao(app, estado, cfg);
-        self.talvez_avisar(app, estado, cfg);
-        self.limiares(app, estado, cfg);
+        for estado in todos {
+            self.ligacao(estado, cfg);
+            self.carga(app, estado, cfg);
+        }
+        self.mostrar_o_proximo(app, todos, cfg);
     }
 
     fn sobreposicao(
@@ -171,55 +202,61 @@ impl Orquestrador {
         }
     }
 
-    fn transicao(&mut self, app: &AppHandle, estado: &EstadoDoControle, cfg: &Settings) {
-        let anterior = self.anterior.replace((estado.chave.clone(), estado.via));
-
-        let Some((chave, modo)) = anterior else { return };
-        if chave != estado.chave || modo == estado.via {
-            return;
-        }
-        let anterior = modo;
+    fn ligacao(&mut self, estado: &EstadoDoControle, cfg: &Settings) {
+        let chave = &estado.chave;
+        let antes = self.vias.insert(chave.clone(), estado.via).unwrap_or(Via::Desligado);
 
         if !cfg.connect_toast_enabled {
-            return;
-        }
-        if tempo::agora() - self.aberto_em < CARENCIA_DA_ABERTURA_MS {
-            self.conexao_a_avisar = None;
+            self.conexoes_a_avisar.remove(chave);
             return;
         }
 
-        if estado.via == Via::Desligado {
-            self.conexao_a_avisar = None;
-            mostrar_aviso(app, estado, cfg, AvisoDeLigacao::Desconectou);
-            return;
+        if self.aberto_em.elapsed() >= CARENCIA_DA_ABERTURA {
+            match transicao(antes, estado.via) {
+                Transicao::Nenhuma => {}
+                Transicao::EsperarACarga => {
+                    self.conexoes_a_avisar.insert(chave.clone(), Instant::now());
+                }
+                Transicao::Avisar(assunto) => {
+                    self.conexoes_a_avisar.remove(chave);
+                    enfileirar(&mut self.fila, chave, assunto);
+                }
+            }
         }
 
-        if anterior == Via::Desligado {
-            self.conexao_a_avisar = Some(tempo::agora());
-            return;
-        }
-
-        mostrar_aviso(app, estado, cfg, AvisoDeLigacao::TrocouDeVia);
-    }
-
-    fn talvez_avisar(&mut self, app: &AppHandle, estado: &EstadoDoControle, cfg: &Settings) {
-        let Some(desde) = self.conexao_a_avisar else { return };
-        if estado.via == Via::Desligado {
-            self.conexao_a_avisar = None;
-            return;
-        }
-
+        let Some(desde) = self.conexoes_a_avisar.get(chave) else { return };
         let tem_carga = !estado.leitura_antiga && estado.preenchimento.is_some();
-        let cansou = tempo::agora() - desde > ESPERA_DO_AVISO_MS;
-        if !tem_carga && !cansou {
+        if tem_carga || desde.elapsed() > espera_pela_carga(estado.via) {
+            self.conexoes_a_avisar.remove(chave);
+            enfileirar(&mut self.fila, chave, AvisoDeLigacao::Conectou);
+        }
+    }
+
+    fn mostrar_o_proximo(&mut self, app: &AppHandle, todos: &[EstadoDoControle], cfg: &Settings) {
+        if !cfg.connect_toast_enabled {
+            self.fila.clear();
+            return;
+        }
+        let ocupada = self
+            .na_tela
+            .as_ref()
+            .filter(|(_, desde)| desde.elapsed() < TEMPO_DE_UM_AVISO_NA_TELA)
+            .map(|(chave, _)| chave.as_str());
+        let Some((chave, assunto)) = proximo_da_fila(&mut self.fila, ocupada) else { return };
+        let Some(estado) = todos.iter().find(|e| e.chave == chave) else { return };
+        if (estado.via == Via::Desligado) != (assunto == AvisoDeLigacao::Desconectou) {
             return;
         }
 
-        self.conexao_a_avisar = None;
-        mostrar_aviso(app, estado, cfg, AvisoDeLigacao::Conectou);
+        if assunto != AvisoDeLigacao::Desconectou && estado.leitura_antiga {
+            mostrar_aviso(app, &estado.sem_carga(), cfg, assunto);
+        } else {
+            mostrar_aviso(app, estado, cfg, assunto);
+        }
+        self.na_tela = Some((chave, Instant::now()));
     }
 
-    fn limiares(&mut self, app: &AppHandle, estado: &EstadoDoControle, cfg: &Settings) {
+    fn carga(&mut self, app: &AppHandle, estado: &EstadoDoControle, cfg: &Settings) {
         if !cfg.notifications_enabled || estado.via == Via::Desligado {
             return;
         }
@@ -228,23 +265,65 @@ impl Orquestrador {
         }
         let Some(pct) = estado.percentual.filter(|_| estado.tem_numero) else { return };
 
-        let avisados = self.avisados.entry(estado.chave.clone()).or_default();
-        let anterior = self.ultimo_percentual.insert(estado.chave.clone(), pct);
-        let Some(limite) = registrar_queda(avisados, anterior, pct, cfg.limiares()) else {
+        let ja_avisado = self.avisados.entry(estado.chave.clone()).or_default();
+        let minutos = estado.autonomia_minutos;
+        let Some(aviso) = decidir_aviso(ja_avisado, pct, minutos, cfg.limiares(), cfg.warn_minutes)
+        else {
             return;
         };
 
         let nome = if estado.nome.trim().is_empty() { "O controle" } else { estado.nome.as_str() };
-        let corpo = match &estado.autonomia {
-            Some(tempo) if tempo.starts_with('~') => format!("{nome} está com {pct}% · {tempo}."),
-            _ => format!("{nome} está com {pct}% de carga."),
+        let (titulo, corpo) = match aviso {
+            AvisoDeCarga::Limiar(limite) => {
+                let titulo =
+                    if limite == cfg.critical_threshold { "Carga crítica" } else { "Carga baixa" };
+                let corpo = match minutos {
+                    Some(m) => format!("{nome} está com {pct}% · {}.", descrever_autonomia(m)),
+                    None => format!("{nome} está com {pct}% de carga."),
+                };
+                (titulo, corpo)
+            }
+            AvisoDeCarga::Tempo(m) => {
+                ("Falta pouco", format!("{nome} tem {} e {pct}% de carga.", descrever_autonomia(m)))
+            }
         };
-        let titulo =
-            if limite == cfg.critical_threshold { "Carga crítica" } else { "Carga baixa" };
 
         let imagem = crate::avisos::imagem_do_nivel(estado, cfg.limiares());
         crate::avisos::mostrar(app, titulo, &corpo, imagem);
     }
+}
+
+fn transicao(antes: Via, depois: Via) -> Transicao {
+    match (antes, depois) {
+        (a, d) if a == d => Transicao::Nenhuma,
+        (_, Via::Desligado) => Transicao::Avisar(AvisoDeLigacao::Desconectou),
+        (Via::Desligado, _) => Transicao::EsperarACarga,
+        _ => Transicao::Avisar(AvisoDeLigacao::TrocouDeVia),
+    }
+}
+
+fn espera_pela_carga(via: Via) -> Duration {
+    if via == Via::Bluetooth {
+        ESPERA_DO_AVISO_POR_BLUETOOTH
+    } else {
+        ESPERA_DO_AVISO
+    }
+}
+
+fn enfileirar(fila: &mut VecDeque<(String, AvisoDeLigacao)>, chave: &str, assunto: AvisoDeLigacao) {
+    fila.retain(|(outra, _)| outra != chave);
+    fila.push_back((chave.to_string(), assunto));
+}
+
+fn proximo_da_fila(
+    fila: &mut VecDeque<(String, AvisoDeLigacao)>,
+    na_tela: Option<&str>,
+) -> Option<(String, AvisoDeLigacao)> {
+    let posicao = match na_tela {
+        Some(ocupada) => fila.iter().position(|(chave, _)| chave == ocupada)?,
+        None => 0,
+    };
+    fila.remove(posicao)
 }
 
 #[derive(Serialize, Clone)]
@@ -268,23 +347,32 @@ fn mostrar_aviso(
 
 const SUBIDA_QUE_REARMA: i32 = 5;
 
-fn registrar_queda(
-    avisados: &mut Vec<i32>,
-    anterior: Option<i32>,
+fn decidir_aviso(
+    ja_avisado: &mut JaAvisado,
     pct: i32,
+    minutos: Option<i64>,
     limiares: Limiares,
-) -> Option<i32> {
-    if anterior.is_some_and(|antes| pct - antes > SUBIDA_QUE_REARMA) {
-        avisados.clear();
+    warn_minutes: i32,
+) -> Option<AvisoDeCarga> {
+    ja_avisado.limiares.retain(|limite| pct <= limite + SUBIDA_QUE_REARMA);
+    ja_avisado.tempo = ja_avisado
+        .tempo
+        .filter(|(prazo, carga)| *prazo == warn_minutes && pct <= carga + SUBIDA_QUE_REARMA);
+
+    let acabando = minutos.filter(|m| warn_minutes > 0 && *m <= i64::from(warn_minutes));
+    let por_tempo = acabando.filter(|_| ja_avisado.tempo.is_none());
+    if por_tempo.is_some() {
+        ja_avisado.tempo = Some((warn_minutes, pct));
     }
 
     let cruzados: Vec<i32> = [limiares.critico, limiares.aviso]
         .into_iter()
-        .filter(|limite| pct <= *limite && !avisados.contains(limite))
+        .filter(|limite| pct <= *limite && !ja_avisado.limiares.contains(limite))
         .collect();
-    let mais_urgente = cruzados.iter().copied().min()?;
-    avisados.extend(cruzados);
-    Some(mais_urgente)
+    let mais_urgente = cruzados.iter().copied().min();
+    ja_avisado.limiares.extend(cruzados);
+
+    mais_urgente.map(AvisoDeCarga::Limiar).or(por_tempo.map(AvisoDeCarga::Tempo))
 }
 
 #[cfg(test)]
@@ -293,26 +381,115 @@ mod testes {
 
     const LIMIARES: Limiares = Limiares { critico: 10, aviso: 20 };
 
+    fn avisos_da_descida(ja: &mut JaAvisado, cargas: &[i32]) -> Vec<AvisoDeCarga> {
+        cargas.iter().filter_map(|pct| decidir_aviso(ja, *pct, None, LIMIARES, 0)).collect()
+    }
+
+    use AvisoDeCarga::{Limiar, Tempo};
+
     #[test]
     fn uma_queda_que_cruza_os_dois_limiares_avisa_uma_vez_so() {
-        let mut avisados = Vec::new();
-        assert_eq!(registrar_queda(&mut avisados, Some(25), 8, LIMIARES), Some(10));
-        assert_eq!(registrar_queda(&mut avisados, Some(8), 8, LIMIARES), None);
-        assert_eq!(registrar_queda(&mut avisados, Some(8), 7, LIMIARES), None);
+        let mut ja = JaAvisado::default();
+        assert_eq!(avisos_da_descida(&mut ja, &[25, 8, 8, 7]), [Limiar(10)]);
     }
 
     #[test]
     fn descer_em_degraus_avisa_cada_limiar_na_sua_vez() {
-        let mut avisados = Vec::new();
-        assert_eq!(registrar_queda(&mut avisados, Some(25), 18, LIMIARES), Some(20));
-        assert_eq!(registrar_queda(&mut avisados, Some(18), 9, LIMIARES), Some(10));
+        let mut ja = JaAvisado::default();
+        assert_eq!(avisos_da_descida(&mut ja, &[25, 18, 9]), [Limiar(20), Limiar(10)]);
     }
 
     #[test]
     fn carregar_rearma_e_a_proxima_queda_avisa_de_novo() {
-        let mut avisados = Vec::new();
-        assert_eq!(registrar_queda(&mut avisados, Some(25), 8, LIMIARES), Some(10));
-        assert_eq!(registrar_queda(&mut avisados, Some(8), 40, LIMIARES), None);
-        assert_eq!(registrar_queda(&mut avisados, Some(40), 8, LIMIARES), Some(10));
+        let mut ja = JaAvisado::default();
+        assert_eq!(avisos_da_descida(&mut ja, &[8, 40, 8]), [Limiar(10), Limiar(10)]);
+    }
+
+    #[test]
+    fn carregar_de_um_em_um_tambem_rearma() {
+        let mut ja = JaAvisado::default();
+        avisos_da_descida(&mut ja, &[8]);
+        let subida: Vec<i32> = (9..=40).collect();
+        assert_eq!(avisos_da_descida(&mut ja, &subida), []);
+        assert_eq!(avisos_da_descida(&mut ja, &[20, 10]), [Limiar(20), Limiar(10)]);
+    }
+
+    #[test]
+    fn oscilar_em_volta_do_limiar_nao_repete_o_aviso() {
+        let mut ja = JaAvisado::default();
+        assert_eq!(avisos_da_descida(&mut ja, &[20, 25, 20, 24, 19, 25, 20]), [Limiar(20)]);
+    }
+
+    #[test]
+    fn cada_limiar_rearma_na_sua_propria_folga() {
+        let mut ja = JaAvisado::default();
+        avisos_da_descida(&mut ja, &[9]);
+        assert_eq!(avisos_da_descida(&mut ja, &[16, 10]), [Limiar(10)], "o de 20 segue avisado");
+    }
+
+    fn por_tempo(ja: &mut JaAvisado, pct: i32, minutos: i64) -> Option<AvisoDeCarga> {
+        decidir_aviso(ja, pct, Some(minutos), LIMIARES, 60)
+    }
+
+    #[test]
+    fn falta_pouco_avisa_uma_vez_por_descarga() {
+        let mut ja = JaAvisado::default();
+        assert_eq!(por_tempo(&mut ja, 45, 61), None);
+        assert_eq!(por_tempo(&mut ja, 40, 60), Some(Tempo(60)), "igual ao limite ja conta");
+        assert_eq!(por_tempo(&mut ja, 35, 50), None);
+        assert_eq!(por_tempo(&mut ja, 35, 90), None);
+        assert_eq!(por_tempo(&mut ja, 35, 55), None, "a conta oscilou, a descarga e a mesma");
+        assert_eq!(por_tempo(&mut ja, 46, 100), None);
+        assert_eq!(por_tempo(&mut ja, 40, 58), Some(Tempo(58)), "carregou e desceu de novo");
+    }
+
+    #[test]
+    fn no_mesmo_ciclo_so_sai_o_aviso_de_porcentagem() {
+        let mut ja = JaAvisado::default();
+        assert_eq!(por_tempo(&mut ja, 20, 45), Some(Limiar(20)));
+        assert_eq!(por_tempo(&mut ja, 20, 45), None, "o de tempo nao vem dois segundos depois");
+    }
+
+    #[test]
+    fn sem_prazo_ou_sem_medida_nao_ha_aviso_por_tempo() {
+        let mut ja = JaAvisado::default();
+        assert_eq!(decidir_aviso(&mut ja, 40, Some(1), LIMIARES, 0), None);
+        assert_eq!(decidir_aviso(&mut ja, 40, None, LIMIARES, 60), None);
+    }
+
+    #[test]
+    fn a_espera_do_aviso_passa_da_confirmacao_da_leitura() {
+        let confirmacao = Duration::from_millis(ESPERA_DE_CONFIRMACAO_MS as u64);
+        assert!(espera_pela_carga(Via::Bluetooth) >= confirmacao + Duration::from_secs(2));
+    }
+
+    #[test]
+    fn cada_mudanca_de_ligacao_tem_o_seu_aviso() {
+        use AvisoDeLigacao::{Desconectou, TrocouDeVia};
+        assert_eq!(transicao(Via::Cabo, Via::Cabo), Transicao::Nenhuma);
+        assert_eq!(transicao(Via::Desligado, Via::Bluetooth), Transicao::EsperarACarga);
+        assert_eq!(transicao(Via::Bluetooth, Via::Desligado), Transicao::Avisar(Desconectou));
+        assert_eq!(transicao(Via::Bluetooth, Via::Cabo), Transicao::Avisar(TrocouDeVia));
+    }
+
+    #[test]
+    fn dois_avisos_juntos_saem_um_depois_do_outro() {
+        use AvisoDeLigacao::{Conectou, Desconectou};
+        let mut fila = VecDeque::new();
+        enfileirar(&mut fila, "a", Conectou);
+        enfileirar(&mut fila, "b", Conectou);
+        enfileirar(&mut fila, "a", Desconectou);
+
+        assert_eq!(proximo_da_fila(&mut fila, None), Some(("b".into(), Conectou)));
+        assert_eq!(proximo_da_fila(&mut fila, Some("b")), None, "o de b ainda esta na tela");
+        assert_eq!(proximo_da_fila(&mut fila, None), Some(("a".into(), Desconectou)));
+        assert_eq!(proximo_da_fila(&mut fila, None), None);
+    }
+
+    #[test]
+    fn a_novidade_do_mesmo_controle_troca_o_aviso_que_esta_na_tela() {
+        let mut fila = VecDeque::new();
+        enfileirar(&mut fila, "a", AvisoDeLigacao::Desconectou);
+        assert!(proximo_da_fila(&mut fila, Some("a")).is_some());
     }
 }

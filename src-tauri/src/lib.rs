@@ -338,11 +338,16 @@ fn iniciar_ciclo(
         let mut ultimo_icone = String::new();
         let mut ultima_dica = String::new();
         let mut orquestrador = orquestra::Orquestrador::novo();
-        let mut proxima_checagem = (atualizacao::ultima_checagem() + atualizacao::JANELA_MS)
-            .max(tempo::agora() + atualizacao::CARENCIA_DA_SUBIDA_MS);
+        let falta_para_checar =
+            atualizacao::ultima_checagem() + atualizacao::JANELA_MS - tempo::agora();
+        let daqui_a = |ms: i64| Instant::now() + Duration::from_millis(ms.unsigned_abs());
+        let mut proxima_checagem = daqui_a(
+            falta_para_checar.clamp(atualizacao::CARENCIA_DA_SUBIDA_MS, atualizacao::JANELA_MS),
+        );
         let mut ultimo_material = sistema::material_disponivel();
 
         loop {
+            monitor.fixar(&compartilhado.config.lock().unwrap().pinned_controller);
             if let Some(panorama) = monitor.ciclo() {
                 let principal = panorama.principal.clone();
                 {
@@ -367,13 +372,20 @@ fn iniciar_ciclo(
                 }
                 {
                     let mut jogos = compartilhado.jogos.lock().unwrap();
-                    *jogos = monitor.historico().jogos_conhecidos();
+                    let novos = monitor.historico().jogos_conhecidos();
+                    if historico::algum_jogo_mudou_de_lugar(&jogos, &novos) {
+                        compartilhado.icones.lock().unwrap().clear();
+                    }
+                    *jogos = novos;
                 }
 
                 let _ = app.emit("kontro://estado", &principal);
                 let _ = app.emit("kontro://controles", &panorama.todos);
                 let _ = app.emit("kontro://historico", ());
             }
+
+            let trocas = monitor.tomar_trocas_de_chave();
+            mudar_config(&app, &compartilhado, |cfg| cfg.seguir_controle(&trocas));
 
             {
                 let estado = compartilhado.estado.lock().unwrap().clone();
@@ -389,8 +401,8 @@ fn iniciar_ciclo(
                 let _ = app.emit("kontro://material", material);
             }
 
-            if tempo::agora() >= proxima_checagem {
-                proxima_checagem = tempo::agora() + atualizacao::JANELA_MS;
+            if Instant::now() >= proxima_checagem {
+                proxima_checagem = daqui_a(atualizacao::JANELA_MS);
                 let cfg = compartilhado.config.lock().unwrap().clone();
                 if cfg.auto_check_updates && cfg.first_run_done {
                     avisar_versao_nova(&app, cfg.beta_updates, envio.clone());
@@ -399,6 +411,7 @@ fn iniciar_ciclo(
 
             {
                 let estado = compartilhado.estado.lock().unwrap().clone();
+                let todos = compartilhado.todos.lock().unwrap().clone();
                 let cfg = compartilhado.config.lock().unwrap().clone();
                 let mao = *compartilhado.sobreposicao_a_mao.lock().unwrap();
                 let solta = *compartilhado.sobreposicao_solta.lock().unwrap();
@@ -406,6 +419,7 @@ fn iniciar_ciclo(
                 orquestrador.reavaliar(
                     &app,
                     &estado,
+                    &todos,
                     &cfg,
                     mao,
                     solta,
@@ -435,6 +449,7 @@ fn iniciar_ciclo(
                     }
                     Ok(Pedido::Esquecer { chave }) => {
                         monitor.esquecer(&chave);
+                        mudar_config(&app, &compartilhado, |cfg| cfg.esquecer_controle(&chave));
                         break;
                     }
                     Ok(Pedido::VersaoConsultada { deu_certo }) => {
@@ -443,7 +458,7 @@ fn iniciar_ciclo(
                         } else {
                             atualizacao::REPETE_SEM_REDE_MS
                         };
-                        proxima_checagem = tempo::agora() + espera;
+                        proxima_checagem = daqui_a(espera);
                     }
                     Ok(Pedido::LerAgora) => {
                         monitor.ler_agora();
@@ -461,6 +476,22 @@ fn iniciar_ciclo(
             }
         }
     });
+}
+
+fn mudar_config(
+    app: &AppHandle,
+    compartilhado: &Compartilhado,
+    mudar: impl FnOnce(&mut Settings) -> bool,
+) {
+    let cfg = {
+        let mut atual = compartilhado.config.lock().unwrap();
+        if !mudar(&mut atual) {
+            return;
+        }
+        atual.salvar();
+        atual.clone()
+    };
+    let _ = app.emit("kontro://config", &cfg);
 }
 
 const ESPERA_MAXIMA_PELA_PAGINA: Duration = Duration::from_secs(5);
