@@ -256,6 +256,14 @@
   font-size: var(--fs-caption);
 }
 
+@media (forced-colors: active) {
+  .historico .faixa.ativa {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+}
+
 .historico .faixa:active {
   background: color-mix(in srgb, var(--text-primary) 4%, transparent);
   color: var(--text-secondary);

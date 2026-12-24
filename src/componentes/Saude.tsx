@@ -34,22 +34,14 @@ export function Saude({ saude }: { saude: Saude | null }) {
 function titulo(s: Saude): string {
   switch (s.estado) {
     case "piorando":
-      return `Durando ${quantoMudou(s)}% menos`;
+      return `Consumo subiu ${Math.abs(s.variacao ?? 0)}%`;
     case "melhorando":
-      return `Durando ${quantoMudou(s)}% mais`;
+      return `Consumo caiu ${Math.abs(s.variacao ?? 0)}%`;
     case "estavel":
       return "Consumo estável";
     default:
       return s.trocadaEm ? "Bateria nova" : "Ainda medindo";
   }
-}
-
-function quantoMudou(s: Saude): number {
-  const recente = s.consumoRecente ?? 0;
-  const antes = s.consumoAntes ?? 0;
-  if (recente <= 0 || antes <= 0) return 0;
-  const fator = antes / recente;
-  return Math.round(Math.abs(fator - 1) * 100);
 }
 
 function detalhe(s: Saude): string {
@@ -66,9 +58,7 @@ function detalhe(s: Saude): string {
     return `${desde}Ainda não houve descarga suficiente nas duas semanas para comparar.`;
   }
 
-  const base = `${taxa(s.consumoRecente ?? 0)} esta semana, contra ${taxa(s.consumoAntes ?? 0)} antes.`;
-
-  if (s.estado === "estavel") return `${base} Nada mudou.`;
-  if (s.estado === "melhorando") return `${base} Você deve estar usando menos.`;
-  return `${base} Pode ser uso mais pesado, ou bateria velha.`;
+  const base = `${taxa(s.consumoRecente ?? 0)} nos últimos 7 dias, contra ${taxa(s.consumoAntes ?? 0)} antes disso.`;
+  if (s.estado === "estavel") return base;
+  return `${base} A medida não diz se mudou o uso ou a bateria.`;
 }

@@ -76,7 +76,10 @@ function NomeEditavel({ estado }: { estado: Estado }) {
         onBlur={() => salvar(false)}
         onKeyDown={(e) => {
           if (e.key === "Enter") salvar();
-          if (e.key === "Escape") sair();
+          if (e.key === "Escape") {
+            e.preventDefault();
+            sair();
+          }
         }}
       />
     );

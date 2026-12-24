@@ -1,4 +1,4 @@
-import { Estado, Limiares, faixaDaCarga } from "./estado";
+import { Estado, Limiares, Sessao, faixaDaCarga } from "./estado";
 
 export function hora(quando: Date): string {
   return quando.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
@@ -39,6 +39,18 @@ export function taxa(porHora: number): string {
   return `${decimal(porHora)} %/h`;
 }
 
+export const MINUTOS_PARA_MEDIR_TAXA = 20;
+
+export function taxaMedida(de: number, ate: number, minutos: number): number | null {
+  const gastou = de - ate;
+  if (gastou <= 0 || minutos < MINUTOS_PARA_MEDIR_TAXA) return null;
+  return (gastou * 60) / minutos;
+}
+
+export function minutosDaSessao(s: Sessao): number {
+  return Math.round((s.fim - s.inicio) / 60_000);
+}
+
 export function duracao(minutos: number): string {
   if (minutos < 60) return `${minutos} min`;
 
@@ -74,6 +86,19 @@ export function rotuloDoAnel(estado: Estado, limiares: Limiares): string {
   return `${estado.textoDaCarga}, ${faixaDaCarga(estado, limiares)}. Avisa em ${limiares.aviso}%, insiste em ${limiares.critico}%`;
 }
 
+export function ligacao(estado: Estado): string {
+  return estado.via === "Cabo" && estado.carregando ? "carregando no cabo" : estado.textoDaLigacao;
+}
+
+function conectadoSemLeitura(estado: Estado): string {
+  if (estado.via === "Cabo") {
+    const abertura = estado.carregando ? "Carregando no cabo" : "No cabo";
+    return `${abertura}, sem informar a carga`;
+  }
+  const por = estado.via === "Bluetooth" ? "por Bluetooth" : "sem fio";
+  return `Conectado ${por}, sem leitura da carga`;
+}
+
 function detalheSemFaixa(estado: Estado, comAutonomia: boolean): string {
   if (estado.procurando) return "";
   if (estado.via === "Desligado") {
@@ -82,10 +107,10 @@ function detalheSemFaixa(estado: Estado, comAutonomia: boolean): string {
       : estado.nome;
   }
   if (estado.conectadoSemCarga) {
-    return `conectado ${estado.textoDaLigacao} · não informa bateria`;
+    return conectadoSemLeitura(estado);
   }
   if (estado.precisao === "Aproximada") {
     return `${estado.textoDaCarga} · sem percentual neste controle`;
   }
-  return (comAutonomia && estado.autonomia) || estado.textoDaLigacao;
+  return (comAutonomia && estado.autonomia) || ligacao(estado);
 }
