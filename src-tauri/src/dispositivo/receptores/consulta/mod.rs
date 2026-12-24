@@ -53,6 +53,12 @@ impl Alvo {
     pub fn novo(quem: Identidade, container: &str, unico: bool) -> Self {
         Alvo { quem, container: container_que_identifica(container), unico }
     }
+
+    fn mesmo_aparelho(&self, outro: &Alvo) -> bool {
+        self.quem == outro.quem
+            && self.container == outro.container
+            && (self.unico == outro.unico || !self.container.is_empty())
+    }
 }
 
 fn container_que_identifica(container: &str) -> String {

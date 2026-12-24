@@ -90,18 +90,19 @@ impl Consultor {
     }
 
     pub fn acompanhar(&mut self, chave: &str, alvo: Alvo, agora: i64) -> bool {
-        let trocou = self.agenda.get(chave).is_some_and(|vez| vez.alvo != alvo);
+        let trocou = self.agenda.get(chave).is_some_and(|vez| !vez.alvo.mesmo_aparelho(&alvo));
         if trocou {
             self.largar(chave);
         }
         let vez = self.agenda.entry(chave.to_string()).or_insert_with(|| Vez {
-            alvo,
+            alvo: alvo.clone(),
             andamento: None,
             pedida_em: 0,
             proxima: agora,
             falhas: 0,
             ultimo: None,
         });
+        vez.alvo = alvo;
         if vez.andamento.is_some() || agora < vez.proxima {
             return trocou;
         }
@@ -373,6 +374,22 @@ mod testes {
         solta.send(()).unwrap();
         assert_eq!(esperar(&mut consultor, agora, BASTANTE), [("a".to_string(), com_carga(90))]);
         assert!(esperar(&mut consultor, agora, POUCO).is_empty());
+    }
+
+    #[test]
+    fn plugar_outro_receptor_igual_nao_joga_fora_a_resposta_do_primeiro() {
+        let (mut consultor, vezes) = que_diz(com_carga(60));
+        let agora = tempo::agora();
+        consultor.acompanhar("a", alvo("1"), agora);
+        assert!(!consultor.acompanhar("a", Alvo::novo(QUEM, "1", false), agora));
+        assert_eq!(esperar(&mut consultor, agora, BASTANTE), [("a".to_string(), com_carga(60))]);
+        assert_eq!(vezes.load(Ordering::SeqCst), 1);
+        assert_eq!(consultor.agenda["a"].alvo, Alvo::novo(QUEM, "1", false));
+        assert!(!consultor.acompanhar("a", alvo("1"), agora));
+
+        consultor.acompanhar("b", alvo(""), agora);
+        let sem_dono = Alvo::novo(QUEM, "", false);
+        assert!(consultor.acompanhar("b", sem_dono, agora), "sem container pode ser do outro");
     }
 
     #[test]
