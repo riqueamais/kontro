@@ -134,6 +134,7 @@ const DURACAO_MINIMA_DE_SESSAO_MS: i64 = 10 * 60 * 1000;
 const FATIA_QUE_BATIZA_A_SESSAO: f64 = 0.6;
 const PAUSA_QUE_NAO_ENCERRA_A_PARTIDA_MS: i64 = 5 * 60 * 1000;
 const QUEDA_QUE_SUSTENTA_UMA_PROJECAO: f64 = 5.0;
+const DEGRAU_GROSSO: i32 = 10;
 const PAUSA_QUE_NAO_ENCERRA_A_SESSAO_MS: i64 = 5 * 60 * 1000;
 const INTERVALO_ENTRE_VISTOS_MS: i64 = 5 * 60 * 1000;
 
@@ -737,8 +738,10 @@ fn descargas(serie: &[Amostra]) -> Vec<Descarga> {
             continue;
         }
 
+        let em_degraus = serie[i].p - serie[i + 1].p >= DEGRAU_GROSSO;
         let mut inicio = i;
-        while inicio > 0
+        while em_degraus
+            && inicio > 0
             && serie[inicio - 1].p == serie[inicio].p
             && !quebra(&serie[inicio - 1], &serie[inicio])
         {
@@ -1588,6 +1591,19 @@ mod testes {
                 "{minutos_por_dia} min por dia: gasta 10 por hora e a conta deu {taxa}"
             );
         }
+    }
+
+    #[test]
+    fn a_carga_parada_em_100_nao_dilui_a_media_de_quem_informa_de_um_em_um() {
+        let agora = tempo::agora();
+        let mut h = historico(Vec::new());
+        for minuto in 0..8 * 60 {
+            let gastando = (minuto - 3 * 60).max(0);
+            let carga = 100 - (gastando * 8 / 60) as i32;
+            h.adicionar("c", carga, agora - (8 * 60 - minuto) * MINUTO, Via::Bluetooth);
+        }
+        let taxa = h.consumo_da_semana("c").expect("ha a media da semana");
+        assert!((7.5..=8.5).contains(&taxa), "gasta 8 por hora e a conta deu {taxa}");
     }
 
     #[test]
