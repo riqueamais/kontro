@@ -52,7 +52,9 @@ const FICHAS: [Ficha; 5] = [
                 tenta de novo sozinho.",
         link: None,
         serve: |quem, via, falha| {
-            via != Via::Bluetooth && falha.is_some() && quem.modelo_que_responde().is_some()
+            via != Via::Bluetooth
+                && falha.is_some_and(|motivo| motivo != Motivo::OutroModelo)
+                && quem.modelo_que_responde().is_some()
         },
     },
     Ficha {
@@ -128,6 +130,8 @@ mod testes {
         assert_eq!(guia(OITO_BITDO, 0x310b, calado).as_deref(), Some("8bitdo-modo"));
         let outro = Some(Motivo::OutroModelo);
         assert_eq!(guia(OITO_BITDO, 0x310b, outro).as_deref(), Some("8bitdo-modo"));
+        assert_eq!(guia(0x3537, 0x0575, outro), None, "ninguem perguntou nada a ele");
+        assert_eq!(guia(0x3537, 0x0575, calado).as_deref(), Some("sem-resposta"));
     }
 
     #[test]
