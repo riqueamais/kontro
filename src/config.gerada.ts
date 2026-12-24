@@ -9,6 +9,8 @@ export interface Config {
   NotificationsEnabled: boolean;
   WarnThreshold: number;
   CriticalThreshold: number;
+  WarnMinutes: number;
+  PinnedController: string;
   ConnectToastEnabled: boolean;
   OverlayMode: OverlayMode;
   OverlayX: number;
