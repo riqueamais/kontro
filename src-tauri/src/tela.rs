@@ -10,7 +10,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
-    IsWindowVisible, GWL_EXSTYLE, GW_HWNDPREV, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    IsWindowVisible, IsZoomed, GWL_EXSTYLE, GW_HWNDPREV, WS_EX_LAYERED, WS_EX_TRANSPARENT,
 };
 
 const PASSOS_ATE_O_TOPO: usize = 64;
@@ -120,6 +120,10 @@ pub fn cobre_o_monitor(janela: &RECT, monitor: &RECT) -> bool {
         && janela.top <= monitor.top
         && janela.right >= monitor.right
         && janela.bottom >= monitor.bottom
+}
+
+pub fn maximizada(janela: HWND) -> bool {
+    unsafe { IsZoomed(janela).as_bool() }
 }
 
 pub fn em_primeiro_plano(janela: HWND) -> bool {

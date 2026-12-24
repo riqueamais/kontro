@@ -26,6 +26,7 @@ mod tempo;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -54,6 +55,7 @@ pub struct Compartilhado {
     coberta_por: Mutex<Option<String>>,
     abrir_ao_carregar: Mutex<Vec<String>>,
     geometria_da_principal: Mutex<Option<janelas::Geometria>>,
+    maximizar_ao_mostrar: AtomicBool,
     painel_escondido_em: Mutex<Option<Instant>>,
     previa_da_pilula: Mutex<bool>,
     veio_de: Mutex<Option<String>>,
@@ -121,6 +123,8 @@ pub fn executar() {
 
     config.start_with_windows = inicio_automatico::ligado();
 
+    let geometria = janelas::Geometria::carregar();
+
     let compartilhado = Arc::new(Compartilhado {
         estado: Mutex::new(modelo::EstadoDoControle::montar(modelo::Bruto {
             leitura_antiga: true,
@@ -143,7 +147,8 @@ pub fn executar() {
         pilula: OnceLock::new(),
         coberta_por: Mutex::new(None),
         abrir_ao_carregar: Mutex::new(Vec::new()),
-        geometria_da_principal: Mutex::new(janelas::Geometria::carregar()),
+        geometria_da_principal: Mutex::new(geometria),
+        maximizar_ao_mostrar: AtomicBool::new(geometria.is_some_and(|g| g.maximizada)),
         painel_escondido_em: Mutex::new(None),
         previa_da_pilula: Mutex::new(false),
         veio_de: Mutex::new(None),
@@ -287,7 +292,9 @@ pub fn executar() {
                 tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
                     let Some(c) = app.try_state::<Arc<Compartilhado>>() else { return };
                     let Some(janela) = app.get_webview_window(janelas::PRINCIPAL) else { return };
-                    if let Some(geometria) = janelas::Geometria::medir(&janela) {
+                    let anterior = *c.geometria_da_principal.lock().unwrap();
+                    if let Some(mut geometria) = janelas::Geometria::medir(&janela, anterior) {
+                        geometria.maximizada |= c.maximizar_ao_mostrar.load(Ordering::Relaxed);
                         *c.geometria_da_principal.lock().unwrap() = Some(geometria);
                     }
                 }
@@ -554,6 +561,12 @@ fn trazer_principal(app: &AppHandle) {
     let Some(janela) = app.get_webview_window(janelas::PRINCIPAL) else { return };
     let _ = janela.unminimize();
     let _ = janela.show();
+    let maximizar = app
+        .try_state::<Arc<Compartilhado>>()
+        .is_some_and(|c| c.maximizar_ao_mostrar.swap(false, Ordering::Relaxed));
+    if maximizar {
+        let _ = janela.maximize();
+    }
     let _ = janela.set_focus();
 }
 
