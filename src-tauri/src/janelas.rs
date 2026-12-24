@@ -4,7 +4,7 @@ use tauri::{
     AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
 
 use crate::caminhos;
 use crate::configuracoes::{Settings, Theme};
@@ -77,6 +77,8 @@ pub struct Geometria {
     pub y: f64,
     pub largura: f64,
     pub altura: f64,
+    #[serde(default)]
+    pub maximizada: bool,
 }
 
 impl Geometria {
@@ -85,25 +87,45 @@ impl Geometria {
     }
 
     pub fn salvar(&self) {
-        caminhos::garantir_dir();
         if let Ok(texto) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(caminhos::arquivo("janela.json"), texto);
+            let _ = caminhos::gravar("janela.json", &texto);
         }
     }
 
-    pub fn medir(janela: &WebviewWindow) -> Option<Self> {
+    pub fn medir(janela: &WebviewWindow, anterior: Option<Geometria>) -> Option<Self> {
         if janela.is_minimized().unwrap_or(false) {
             return None;
         }
+        let maximizada = hwnd_de(janela).is_some_and(tela::maximizada);
         let escala = janela.scale_factor().ok()?;
         let posicao = janela.outer_position().ok()?;
         let tamanho = janela.inner_size().ok()?.to_logical::<f64>(escala);
-        Some(Geometria {
+        let medida = Geometria {
             x: posicao.x as f64,
             y: posicao.y as f64,
             largura: tamanho.width,
             altura: tamanho.height,
-        })
+            maximizada,
+        };
+        Some(medida.sem_perder_o_tamanho_normal(anterior))
+    }
+
+    fn sem_perder_o_tamanho_normal(self, anterior: Option<Geometria>) -> Geometria {
+        match anterior {
+            Some(normal) if self.maximizada => Geometria { maximizada: true, ..normal },
+            _ => self,
+        }
+    }
+
+    fn que_cabe_em(self, area: Retangulo, escala: f64) -> Geometria {
+        let (largura, altura) = (area.largura / escala, area.altura / escala);
+        Geometria {
+            x: if self.largura > largura { area.x } else { self.x },
+            y: if self.altura > altura { area.y } else { self.y },
+            largura: self.largura.min(largura).max(LARGURA_MINIMA_DA_PRINCIPAL),
+            altura: self.altura.min(altura).max(ALTURA_MINIMA_DA_PRINCIPAL),
+            ..self
+        }
     }
 }
 
@@ -145,19 +167,17 @@ fn criar_principal(app: &AppHandle, nascimento: &Nascimento) -> tauri::Result<We
 }
 
 fn assentar_principal(app: &AppHandle, janela: &WebviewWindow, geometria: Option<Geometria>) {
-    let salva = geometria.filter(|g| {
-        app.monitor_from_point(g.x + FOLGA_PARA_ACHAR_O_MONITOR, g.y + FOLGA_PARA_ACHAR_O_MONITOR)
+    let salva = geometria.and_then(|g| {
+        let monitor = app
+            .monitor_from_point(g.x + FOLGA_PARA_ACHAR_O_MONITOR, g.y + FOLGA_PARA_ACHAR_O_MONITOR)
             .ok()
-            .flatten()
-            .is_some()
+            .flatten()?;
+        Some(g.que_cabe_em(area_util(&monitor), monitor.scale_factor()))
     });
 
     if let Some(g) = salva {
         let _ = janela.set_position(PhysicalPosition::new(g.x.round() as i32, g.y.round() as i32));
-        let _ = janela.set_size(LogicalSize::new(
-            g.largura.max(LARGURA_MINIMA_DA_PRINCIPAL),
-            g.altura.max(ALTURA_MINIMA_DA_PRINCIPAL),
-        ));
+        let _ = janela.set_size(LogicalSize::new(g.largura, g.altura));
         return;
     }
 
@@ -419,7 +439,7 @@ fn palco(monitor: &Monitor, janela: &WebviewWindow, tela_cheia: bool) -> Option<
     let conversao = escala_do_monitor / escala_da_janela;
 
     let area = monitor.work_area();
-    let (posicao, tamanho) = if tela_cheia {
+    let (posicao, tamanho) = if tela_cheia && tela::em_foco_cobre(&limites_do(monitor)) {
         (monitor.position(), monitor.size())
     } else {
         (&area.position, &area.size)
@@ -433,6 +453,16 @@ fn palco(monitor: &Monitor, janela: &WebviewWindow, tela_cheia: bool) -> Option<
         livre_y: (tamanho.height as f64 - janela.height as f64 * conversao).max(0.0),
         folga: FOLGA_DO_ENCAIXE * escala_do_monitor,
     })
+}
+
+fn limites_do(monitor: &Monitor) -> RECT {
+    let (posicao, tamanho) = (monitor.position(), monitor.size());
+    RECT {
+        left: posicao.x,
+        top: posicao.y,
+        right: posicao.x + tamanho.width as i32,
+        bottom: posicao.y + tamanho.height as i32,
+    }
 }
 
 fn encaixar(desvio: f64, livre: f64, folga: f64) -> f64 {
@@ -497,6 +527,16 @@ impl Retangulo {
     }
 }
 
+fn area_util(monitor: &Monitor) -> Retangulo {
+    let util = monitor.work_area();
+    Retangulo {
+        x: util.position.x as f64,
+        y: util.position.y as f64,
+        largura: util.size.width as f64,
+        altura: util.size.height as f64,
+    }
+}
+
 fn lugar_do_painel(
     tela: Retangulo,
     area: Retangulo,
@@ -545,13 +585,7 @@ pub fn assentar_painel(app: &AppHandle, icone: Option<(f64, f64)>, altura: f64) 
         largura: monitor.size().width as f64,
         altura: monitor.size().height as f64,
     };
-    let util = monitor.work_area();
-    let area = Retangulo {
-        x: util.position.x as f64,
-        y: util.position.y as f64,
-        largura: util.size.width as f64,
-        altura: util.size.height as f64,
-    };
+    let area = area_util(&monitor);
     let lugar = lugar_do_painel(tela, area, monitor.scale_factor(), icone, altura);
 
     let moldura_x = fora.width as i32 - dentro.width as i32;
@@ -572,7 +606,7 @@ pub fn assentar_painel(app: &AppHandle, icone: Option<(f64, f64)>, altura: f64) 
 }
 
 fn recuo_do_cliente(alvo: HWND) -> (i32, i32) {
-    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::ClientToScreen;
     use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
@@ -602,6 +636,40 @@ mod testes {
     use super::*;
 
     const TELA: Retangulo = Retangulo { x: 0.0, y: 0.0, largura: 1920.0, altura: 1080.0 };
+
+    const NORMAL: Geometria =
+        Geometria { x: 300.0, y: 200.0, largura: 900.0, altura: 640.0, maximizada: false };
+
+    #[test]
+    fn maximizar_guarda_a_marca_e_o_tamanho_de_antes() {
+        let cheia =
+            Geometria { x: -8.0, y: -8.0, largura: 1936.0, altura: 1048.0, maximizada: true };
+        let guardada = cheia.sem_perder_o_tamanho_normal(Some(NORMAL));
+        assert_eq!(guardada, Geometria { maximizada: true, ..NORMAL });
+        assert_eq!(NORMAL.sem_perder_o_tamanho_normal(Some(guardada)), NORMAL);
+    }
+
+    #[test]
+    fn a_geometria_gravada_antes_da_marca_ainda_abre() {
+        let antiga = r#"{"x":300.0,"y":200.0,"largura":900.0,"altura":640.0}"#;
+        assert_eq!(serde_json::from_str::<Geometria>(antiga).unwrap(), NORMAL);
+    }
+
+    #[test]
+    fn a_janela_salva_numa_tela_maior_cabe_na_de_agora() {
+        let area = Retangulo { altura: 1032.0, ..TELA };
+        let de_4k = Geometria { x: 100.0, y: 40.0, largura: 3000.0, altura: 1800.0, ..NORMAL };
+        let cabe = de_4k.que_cabe_em(area, 1.0);
+        assert_eq!((cabe.x, cabe.y, cabe.largura, cabe.altura), (0.0, 0.0, 1920.0, 1032.0));
+
+        let em_150 = de_4k.que_cabe_em(area, 1.5);
+        assert_eq!((em_150.largura, em_150.altura), (1280.0, 688.0));
+    }
+
+    #[test]
+    fn a_janela_que_ja_cabe_volta_exatamente_onde_estava() {
+        assert_eq!(NORMAL.que_cabe_em(TELA, 1.0), NORMAL);
+    }
 
     #[test]
     fn com_a_barra_embaixo_o_painel_centra_sobre_o_icone() {

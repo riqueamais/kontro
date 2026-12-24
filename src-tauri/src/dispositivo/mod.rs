@@ -3,6 +3,7 @@ pub mod gaming;
 pub mod gatt;
 pub mod hid;
 pub mod pnp;
+pub mod receptores;
 pub mod vigia;
 pub mod xinput;
 

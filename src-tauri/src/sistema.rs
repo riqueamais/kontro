@@ -1,4 +1,7 @@
+use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::registro;
 
@@ -31,6 +34,21 @@ pub fn transparencia_ligada() -> bool {
     registro::numero(HKEY_CURRENT_USER, PERSONALIZACAO, "EnableTransparency")
         .map(|v| v != 0)
         .unwrap_or(true)
+}
+
+pub fn abrir_no_navegador(link: &str) -> bool {
+    const MAIOR_CODIGO_DE_ERRO: isize = 32;
+    let resposta = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(link),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    resposta.0 as isize > MAIOR_CODIGO_DE_ERRO
 }
 
 fn build() -> u32 {

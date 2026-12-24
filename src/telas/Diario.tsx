@@ -3,51 +3,55 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { IconeDoJogo } from "../componentes/IconeDoJogo";
 import { APP, CAIXA, CORES, PAD, PAD_COM_STICKS_VAZADOS } from "../estilo/geometria.gerada";
-import { Limiares, Sessao, useAoMudarOHistorico, useEstado, useLimiares } from "../estado";
-import { diaEMes, duracao, taxa } from "../formato";
+import {
+  DIAS,
+  Dia,
+  Faminto,
+  Numero,
+  SESSOES_PARA_ENTRAR_NO_RANKING,
+  jaMedido,
+  numerosDoMes,
+  porDia,
+  porJogo,
+} from "../contasDoDiario";
+import {
+  Amostra,
+  Faixa,
+  Limiares,
+  NOME_DA_FAIXA,
+  Sessao,
+  faixaDoNumero,
+  useAoMudarOHistorico,
+  useEstado,
+  useLimiares,
+} from "../estado";
+import { MINUTOS_PARA_MEDIR_TAXA, diaEMes, duracao, taxa } from "../formato";
 import "./diario.css";
 
-const DIAS = 30;
-const SESSOES_PARA_ENTRAR_NO_RANKING = 3;
-const MINUTOS_PARA_CONTAR_TAXA = 20;
 const LETRAS_DA_SEMANA = ["S", "T", "Q", "Q", "S", "S", "D"];
 const BRILHO_POR_NIVEL = [0, 0.35, 0.55, 0.78, 1];
 const AVISO_DO_CARTAO_MS = 4000;
 
-interface Dia {
-  quando: number;
-  minutos: number;
-  menorCarga: number | null;
-  jogos: string[];
-}
-
-interface Faminto {
-  jogo: string;
-  porHora: number;
-  sessoes: number;
-  minutos: number;
-}
-
-interface Numero {
-  valor: string;
-  rotulo: string;
+interface DoControle {
+  serie: Amostra[];
+  sessoes: Sessao[];
 }
 
 export function Diario({ ativa }: { ativa: boolean }) {
   const estado = useEstado();
-  const [sessoes, setSessoes] = useState<Sessao[] | null>(null);
+  const [doControle, setDoControle] = useState<DoControle | null>(null);
   const limiares = useLimiares();
 
   useAoMudarOHistorico(() => {
-    invoke<Sessao[]>("sessoes_do_controle").then(setSessoes).catch(() => {});
+    invoke<DoControle>("resumo_do_controle").then(setDoControle).catch(() => {});
   }, [estado?.chave, estado?.percentual, estado?.via, estado?.lidoEm]);
 
-  const lista = sessoes ?? [];
-  const dias = useMemo(() => porDia(lista), [sessoes, ativa]);
-  const famintos = useMemo(() => porJogo(lista), [sessoes]);
-  const numeros = useMemo(() => numerosDoMes(dias, lista), [dias, sessoes]);
+  const sessoes = doControle?.sessoes ?? [];
+  const dias = useMemo(() => porDia(sessoes, doControle?.serie ?? []), [doControle, ativa]);
+  const famintos = useMemo(() => porJogo(sessoes), [doControle]);
+  const numeros = useMemo(() => numerosDoMes(dias, sessoes), [dias, doControle]);
 
-  if (sessoes === null) return null;
+  if (doControle === null) return null;
 
   const totalMinutos = dias.reduce((soma, d) => soma + d.minutos, 0);
   const maiorDia = dias.reduce((maior, d) => Math.max(maior, d.minutos), 0);
@@ -60,7 +64,7 @@ export function Diario({ ativa }: { ativa: boolean }) {
           <h2 className="diario-titulo">Últimos {DIAS} dias</h2>
           <Exportar
             dias={dias}
-            famintos={famintos}
+            famintos={famintos.filter(jaMedido)}
             numeros={numeros}
             totalMinutos={totalMinutos}
             limiares={limiares}
@@ -73,7 +77,7 @@ export function Diario({ ativa }: { ativa: boolean }) {
             <div className={`diario-numero${vazio ? " apagado" : ""}`}>
               {vazio ? "0 min" : duracao(totalMinutos)}
             </div>
-            <div className="diario-rotulo">de jogo</div>
+            <div className="diario-rotulo">com o controle ligado</div>
 
             {!vazio && (
               <div className="diario-numeros">
@@ -86,22 +90,20 @@ export function Diario({ ativa }: { ativa: boolean }) {
               </div>
             )}
           </div>
-          <div>
-            <Mapa dias={dias} maior={maiorDia} limiares={limiares} />
-          </div>
+          <Mapa dias={dias} maior={maiorDia} limiares={limiares} />
         </div>
 
         {vazio && (
           <div className="diario-vazio">
-            Ainda não há sessão nos últimos {DIAS} dias. Jogue com o controle ligado e esta
-            página se preenche sozinha.
+            Ainda não há sessão nos últimos {DIAS} dias. Use o controle ligado por alguns minutos
+            e esta página se preenche sozinha.
           </div>
         )}
       </section>
 
       <section className="cartao">
         <h2 className="diario-titulo">Consumo por jogo</h2>
-        <Ranking famintos={famintos} />
+        <Ranking famintos={famintos} temJogo={sessoes.some((s) => s.jogo)} />
       </section>
     </>
   );
@@ -138,7 +140,12 @@ function Mapa({ dias, maior, limiares }: { dias: Dia[]; maior: number; limiares:
 
   return (
     <>
-      <div className="mapa" role="group" aria-label={`Últimos ${DIAS} dias`}>
+      <div
+        className="mapa"
+        role="group"
+        aria-label={`Últimos ${DIAS} dias`}
+        onMouseLeave={() => setSob(null)}
+      >
         <span />
         {LETRAS_DA_SEMANA.map((l, i) => (
           <span key={i} className="mapa-semana" aria-hidden="true">
@@ -169,7 +176,7 @@ function Mapa({ dias, maior, limiares }: { dias: Dia[]; maior: number; limiares:
                   type="button"
                   className={[
                     "celula",
-                    faixa(d.menorCarga, limiares),
+                    d.minutos > 0 ? faixa(d.menorCarga, limiares) : "vazia",
                     `n${nivel(d.minutos, maior)}`,
                     hoje && "hoje",
                   ]
@@ -180,7 +187,6 @@ function Mapa({ dias, maior, limiares }: { dias: Dia[]; maior: number; limiares:
                   onClick={() => selecionar(d.quando)}
                   aria-label={legenda(d, limiares)}
                   onMouseEnter={() => setSob(d)}
-                  onMouseLeave={() => setSob(null)}
                   onFocus={() => {
                     setSob(d);
                     setFoco(i);
@@ -195,6 +201,27 @@ function Mapa({ dias, maior, limiares }: { dias: Dia[]; maior: number; limiares:
       </div>
 
       <div className="mapa-rodape">
+        <div className="mapa-legenda">
+          <span className="mapa-cores">
+            <span>Menor carga do dia:</span>
+            <span className="par">
+              <i className="ponto cheia" /> acima de {limiares.aviso}%
+            </span>
+            <span className="par">
+              <i className="ponto baixa" /> até {limiares.aviso}%
+            </span>
+            <span className="par">
+              <i className="ponto critica" /> até {limiares.critico}%
+            </span>
+          </span>
+          <span className="mapa-escala" aria-hidden="true">
+            menos tempo
+            {[0, 1, 2, 3, 4].map((n) => (
+              <i key={n} className={`degrau n${n}`} />
+            ))}
+            mais
+          </span>
+        </div>
         <div className="mapa-leitura" aria-live="polite">
           {detalhe ? (
             <>
@@ -202,40 +229,34 @@ function Mapa({ dias, maior, limiares }: { dias: Dia[]; maior: number; limiares:
                 {diaDaSemana(detalhe.quando)}, {diaEMes(new Date(detalhe.quando))} ·{" "}
                 {detalhe.minutos > 0 ? duracao(detalhe.minutos) : "sem sessão"}
               </span>
-              <span className="mapa-leitura-resto">{restoDaLegenda(detalhe, limiares)}</span>
+              <span className="mapa-leitura-resto" title={restoDaLegenda(detalhe, limiares)}>
+                {restoDaLegenda(detalhe, limiares)}
+              </span>
             </>
           ) : (
-            <span className="mapa-cores">
-              <i className="ponto cheia" /> terminou com {limiares.aviso}% ou mais
-              <i className="ponto baixa" /> abaixo de {limiares.aviso}%
-              <i className="ponto critica" /> abaixo de {limiares.critico}%
+            <span className="mapa-leitura-resto">
+              Passe o mouse ou escolha um dia para ver o que houve nele.
             </span>
           )}
-        </div>
-        <div className="mapa-escala" aria-hidden="true">
-          menos
-          {[0, 1, 2, 3, 4].map((n) => (
-            <i key={n} className={`degrau n${n}`} />
-          ))}
-          mais
         </div>
       </div>
     </>
   );
 }
 
-function Ranking({ famintos }: { famintos: Faminto[] }) {
+function Ranking({ famintos, temJogo }: { famintos: Faminto[]; temJogo: boolean }) {
   if (famintos.length === 0) {
     return (
       <div className="diario-vazio">
-        Nenhuma sessão trouxe o nome do jogo ainda. O nome é gravado quando o jogo roda em tela
-        cheia com o controle ligado.
+        {temJogo
+          ? `Há jogo identificado, mas nenhuma sessão serviu para medir. Para entrar na conta ela precisa de ${MINUTOS_PARA_MEDIR_TAXA} min ou mais e de queda na carga.`
+          : "Nenhum jogo identificado ainda. O nome é gravado quando o jogo roda em tela cheia com o controle ligado."}
       </div>
     );
   }
 
-  const firmes = famintos.filter((f) => f.sessoes >= SESSOES_PARA_ENTRAR_NO_RANKING);
-  const medindo = famintos.filter((f) => f.sessoes < SESSOES_PARA_ENTRAR_NO_RANKING);
+  const firmes = famintos.filter(jaMedido);
+  const medindo = famintos.filter((f) => !jaMedido(f));
   const teto = firmes[0]?.porHora ?? 1;
 
   return (
@@ -344,87 +365,13 @@ function Exportar({
   );
 }
 
-function porDia(sessoes: Sessao[]): Dia[] {
-  const hoje = new Date();
-  const meiaNoite = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate()).getTime();
-
-  const dias: Dia[] = [];
-  for (let i = DIAS - 1; i >= 0; i--) {
-    const d = new Date(meiaNoite);
-    d.setDate(d.getDate() - i);
-    dias.push({ quando: d.getTime(), minutos: 0, menorCarga: null, jogos: [] });
-  }
-
-  for (const s of sessoes) {
-    const inicio = new Date(s.inicio);
-    const chave = new Date(inicio.getFullYear(), inicio.getMonth(), inicio.getDate()).getTime();
-    const dia = dias.find((d) => d.quando === chave);
-    if (!dia) continue;
-
-    dia.minutos += Math.round((s.fim - s.inicio) / 60_000);
-    dia.menorCarga = dia.menorCarga === null ? s.ate : Math.min(dia.menorCarga, s.ate);
-    if (s.jogo && !dia.jogos.includes(s.jogo)) dia.jogos.push(s.jogo);
-  }
-
-  return dias;
-}
-
-function porJogo(sessoes: Sessao[]): Faminto[] {
-  const contas = new Map<string, { gastou: number; minutos: number; sessoes: number }>();
-
-  for (const s of sessoes) {
-    if (!s.jogo) continue;
-    const minutos = Math.round((s.fim - s.inicio) / 60_000);
-    const gastou = s.de - s.ate;
-    if (gastou <= 0 || minutos < MINUTOS_PARA_CONTAR_TAXA) continue;
-
-    const atual = contas.get(s.jogo) ?? { gastou: 0, minutos: 0, sessoes: 0 };
-    atual.gastou += gastou;
-    atual.minutos += minutos;
-    atual.sessoes += 1;
-    contas.set(s.jogo, atual);
-  }
-
-  return [...contas.entries()]
-    .map(([jogo, c]) => ({
-      jogo,
-      porHora: (c.gastou * 60) / c.minutos,
-      sessoes: c.sessoes,
-      minutos: c.minutos,
-    }))
-    .sort((a, b) => b.porHora - a.porHora);
-}
-
-function numerosDoMes(dias: Dia[], sessoes: Sessao[]): Numero[] {
-  const dentro = sessoes.filter((s) => s.inicio >= dias[0].quando);
-  const diasComJogo = dias.filter((d) => d.minutos > 0).length;
-  const maisLonga = dentro.reduce(
-    (maior, s) => Math.max(maior, Math.round((s.fim - s.inicio) / 60_000)),
-    0,
-  );
-  return [
-    { valor: `${diasComJogo} de ${DIAS}`, rotulo: "dias com jogo" },
-    { valor: duracao(maisLonga), rotulo: "sessão mais longa" },
-    { valor: String(dentro.length), rotulo: "sessões" },
-  ];
-}
-
 function nivel(minutos: number, maior: number): number {
   if (minutos <= 0 || maior <= 0) return 0;
   return Math.min(4, Math.ceil((minutos / maior) * 4));
 }
 
-function faixa(carga: number | null, limiares: Limiares): string {
-  if (carga === null) return "vazia";
-  if (carga < limiares.critico) return "critica";
-  if (carga < limiares.aviso) return "baixa";
-  return "cheia";
-}
-
-function palavraDaFaixa(carga: number, limiares: Limiares): string {
-  if (carga < limiares.critico) return "carga crítica";
-  if (carga < limiares.aviso) return "carga baixa";
-  return "com folga";
+function faixa(carga: number | null, limiares: Limiares): Faixa | "sem-leitura" {
+  return carga === null ? "sem-leitura" : faixaDoNumero(carga, limiares);
 }
 
 function diaDaSemana(ms: number): string {
@@ -438,16 +385,19 @@ function nomeDoMes(d: Dia): string {
 function restoDaLegenda(d: Dia, limiares: Limiares): string {
   const partes: string[] = [];
   if (d.menorCarga !== null) {
-    partes.push(`terminou em ${d.menorCarga}%, ${palavraDaFaixa(d.menorCarga, limiares)}`);
+    const nome = NOME_DA_FAIXA[faixaDoNumero(d.menorCarga, limiares)];
+    partes.push(`menor carga: ${d.menorCarga}%, ${nome}`);
+  } else if (d.minutos > 0) {
+    partes.push("sem leitura de carga neste dia");
   }
   if (d.jogos.length > 0) partes.push(d.jogos.join(", "));
-  return partes.length > 0 ? ` · ${partes.join(" · ")}` : "";
+  return partes.join(" · ");
 }
 
 function legenda(d: Dia, limiares: Limiares): string {
   const dia = `${diaDaSemana(d.quando)}, ${diaEMes(new Date(d.quando))}`;
   if (d.minutos === 0) return `${dia} · sem sessão`;
-  return `${dia} · ${duracao(d.minutos)}${restoDaLegenda(d, limiares)}`;
+  return `${dia} · ${duracao(d.minutos)} · ${restoDaLegenda(d, limiares)}`;
 }
 
 interface Retrato {
@@ -536,10 +486,11 @@ async function desenharCartao(tela: HTMLCanvasElement | null, r: Retrato): Promi
   const cor = (nome: string) => estilo.getPropertyValue(nome).trim() || "#9aa4ad";
   const display = "'Segoe UI Variable Display', 'Segoe UI', sans-serif";
   const texto = "'Segoe UI Variable Text', 'Segoe UI', sans-serif";
-  const corDaFaixa: Record<string, string> = {
+  const corDaFaixa: Record<ReturnType<typeof faixa>, string> = {
     cheia: cor("--accent-green"),
     baixa: cor("--amber"),
     critica: cor("--red"),
+    "sem-leitura": cor("--gray"),
   };
 
   pincel.fillStyle = cor("--ink");
@@ -552,7 +503,7 @@ async function desenharCartao(tela: HTMLCanvasElement | null, r: Retrato): Promi
   pincel.fillStyle = cor("--text-tertiary");
   pincel.font = `400 26px ${texto}`;
   pincel.fillText(
-    `de jogo de ${diaEMes(new Date(r.dias[0].quando))} a ${diaEMes(new Date(r.dias[r.dias.length - 1].quando))}`,
+    `com o controle ligado, de ${diaEMes(new Date(r.dias[0].quando))} a ${diaEMes(new Date(r.dias[r.dias.length - 1].quando))}`,
     72,
     200,
   );
@@ -566,7 +517,7 @@ async function desenharCartao(tela: HTMLCanvasElement | null, r: Retrato): Promi
     const n = nivel(d.minutos, maior);
     pincel.globalAlpha = n > 0 ? BRILHO_POR_NIVEL[n] : 0.14;
     pincel.fillStyle =
-      n > 0 ? corDaFaixa[faixa(d.menorCarga, r.limiares)] ?? cor("--accent-green") : cor("--stroke-strong");
+      n > 0 ? corDaFaixa[faixa(d.menorCarga, r.limiares)] : cor("--stroke-strong");
     pincel.beginPath();
     pincel.roundRect(x, y, lado, lado, Math.round((lado * 8) / 28));
     pincel.fill();

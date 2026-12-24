@@ -118,7 +118,7 @@ export function Sobreposicao() {
           tamanho={30}
           girando={estado.girando}
         >
-          {estado.via === "Cabo" ? (
+          {estado.via === "Cabo" && !estado.caboIncerto ? (
             <Raio carregando={estado.carregando} />
           ) : (
             <Glifo tamanho={15} cor="var(--text-primary)" />
@@ -208,7 +208,7 @@ function Cadeado() {
 }
 
 function resumir(estado: Estado): string | null {
-  if (estado.girando) return "cabo";
+  if (estado.girando) return estado.caboIncerto ? "USB" : "cabo";
   if (estado.precisao === "Aproximada" && estado.nivel !== null) {
     return ["acabando", "baixa", "média", "cheia"][Math.min(Math.max(estado.nivel, 0), 3)];
   }

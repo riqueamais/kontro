@@ -24,34 +24,76 @@ O Kontro não depende de marca nem de modelo. A descoberta funciona assim:
 Quem não declara ser um controle nunca entra na lista. Teclado, mouse e fone continuam
 invisíveis para o app mesmo tendo bateria e estando pareados.
 
+### Sem Bluetooth: o que o próprio controle envia
+
+Por receptor ou por cabo não há GATT. Alguns modelos, porém, mandam a carga no mesmo
+relatório que leva os botões, e o Kontro **só escuta** esse relatório, de 20 em 20 segundos.
+Nenhum comando é enviado ao controle nem ao receptor: pedir a carga trocaria o modo de
+alguns deles e atrapalharia o jogo.
+
+| Família | O que o Kontro lê |
+|---|---|
+| 8BitDo SF30 Pro, SN30 Pro, Pro 2 e Pro 3 | Porcentagem, só quando o controle já está no modo completo |
+| 8BitDo Ultimate 2 (firmware 1.03 ou mais novo), Ultimate 3 e 3C+ | Porcentagem |
+| DualShock 4, por cabo e pelo adaptador USB da Sony | Porcentagem em degraus de 10 |
+| DualSense e DualSense Edge, por cabo | Porcentagem em degraus de 10 |
+| Nacon Revolution 5 Pro, Razer Wolverine V2 Pro e Raiju V3 Pro, no receptor em modo PS5 | Porcentagem em degraus de 10 |
+| HORI para Steam | Porcentagem em degraus de 10 |
+| Nintendo Switch Pro | Um de quatro níveis, só quando o controle já está no modo completo |
+
+DualShock 4 e DualSense por Bluetooth só enviam a carga depois que um jogo ou programa liga
+o modo completo. Quando isso já aconteceu, o Kontro lê; ele nunca liga esse modo.
+
+O que ele **não** lê:
+
+- 8BitDo em modo X: nesse modo o controle se apresenta como um de Xbox e não envia a
+  carga. O modo D envia em alguns modelos, mas alguns jogos podem não reconhecer o controle
+- 8BitDo Ultimate 2C, que não informa a carga em modo nenhum
+- Flydigi, NVIDIA Shield e Steam Controller, que só respondem a um comando
+- Receptores de outras marcas que não publicam a carga
+
+**Nada desta seção foi provado em um aparelho real.** Os formatos vêm do código do
+[SDL](https://github.com/libsdl-org/SDL) e os testes usam relatórios montados a partir
+dele. O `--diagnose` mostra, por controle, o fabricante e o modelo, o leitor escolhido, o
+tamanho e o id do último relatório e o motivo quando não houve leitura.
+
 ## Como ele sabe se o controle está no cabo
 
 A ordem é da prova mais direta para a menos. Se o controle foi encontrado por uma
 interface Bluetooth, ele está sem fio e não há o que perguntar — um DualSense nem aparece
 para o XInput, e um Xbox por Bluetooth se declara a ele como tipo desconhecido. Só quando
-não há endereço nenhum a resposta vem do XInput, que distingue cabo de bateria no próprio
-relatório.
+não há endereço nenhum a resposta vem do controle, se ele diz que está carregando ou na
+bateria, e depois do XInput, que distingue cabo de bateria no próprio relatório.
+
+Muito receptor sem fio se declara ao XInput como controle com fio. Por isso "no cabo" só
+aparece quando o próprio controle confirma ou quando ele é da Microsoft. Nos outros casos o
+app diz **ligado por USB**, que é só o que dá para saber.
 
 Presença vale pelo instante em que foi medida. O Windows avisa quando a interface aparece
 e some, e é esse aviso que dispara a varredura — não um relógio.
 
 ## O que acontece no cabo
 
-**Não existe percentual quando o controle está no cabo.** Isso não é limitação do app.
+**Um controle do Xbox no cabo não informa o percentual.** Isso não é limitação do app.
 
-Ao ser plugado, o controle troca de protocolo e o GATT Battery Service desaparece. O que
+Ao ser plugado, ele troca de protocolo e o GATT Battery Service desaparece. O que
 sobra é a escala grosseira de quatro níveis do protocolo GIP, que erra feio: medindo um
 controle com 77% de carga real, ela reportava 100%.
 
 Por isso, no cabo, o Kontro mostra a **última leitura conhecida, com a hora e a data** em
 vez de inventar um número. Mostrar nada é melhor que mostrar errado — e uma leitura de
-outro dia diz na tela que é de outro dia.
+outro dia diz na tela que é de outro dia. Os modelos da tabela acima continuam informando a
+carga no cabo, e nesses o número aparece.
 
 ## Instalação
 
 Baixe o `Setup.exe` da [última release](../../releases/latest). A instalação é por
 usuário, não pede administrador, e o app avisa quando há versão nova nas releases
 publicadas aqui; instalar é um clique em Configurações.
+
+> O instalador não é assinado com um certificado do Windows, então o SmartScreen pode mostrar
+> a tela "O Windows protegeu o computador" na primeira instalação. Se você baixou daqui,
+> clique em **Mais informações** e em **Executar assim mesmo**.
 
 ## Configuração
 
@@ -63,7 +105,13 @@ Pelo ícone na bandeja, em Configurações:
 
 - Iniciar com o Windows e iniciar minimizado
 - O que o botão X faz: minimizar para a bandeja ou encerrar o app
-- Limiares de aviso de carga baixa e de carga crítica
+- Limiares de aviso de carga baixa e de carga crítica. Carga igual ao limiar já conta
+- Aviso por tempo restante: além da porcentagem, dá para pedir um aviso quando faltarem
+  30 min, 1 h, 2 h ou 3 h de jogo. Vem desligado e usa o consumo medido, então só vale
+  depois de haver medição. No `settings.json` é o `WarnMinutes`, em minutos, com `0` para
+  desligado
+- Qual controle aparece na bandeja, quando há dois ou mais: *Fixar na bandeja*, em *Seus
+  controles*. Com o controle fixado desligado, o app volta a escolher sozinho
 - Sobreposição: quando aparece, em qual tela, tamanho e transparência
 - Onde a pílula mora: solte ela e arraste até qualquer ponto da tela. Perto de um
   canto ou do meio da borda ela encaixa sozinha
@@ -142,15 +190,20 @@ Há dois canais, um por branch, e a build é automática nos dois:
   `vX.Y.Z`, com o `latest.json` que todo mundo consulta. Se essa versão já saiu, a
   pipeline não faz nada.
 
-Nos dois canais, `verificar` e `empacotar` rodam em paralelo. A publicação só começa
-depois dos dois passarem, com formatação, testes, exemplos, build do front, artefatos
-gerados em dia e instalador assinado. Quem
-decide se há o que publicar é um job curto no Linux, então um push sem versão nova nem
-chega a subir a máquina Windows. Push que só mexe em `docs/`, em `.md`, no
-`assets/banner.html` ou na `LICENSE` não gera versão; a landing sai pelo GitHub Pages, que
-publica o `docs/` da `main` sozinho. Na `develop`, um push novo cancela a beta que ainda
-estava sendo empacotada, porque ela já nasceria velha; na `main` cada versão espera a
-anterior terminar.
+Nos dois canais, `verificar` e `empacotar` rodam em paralelo. Com o instalador pronto,
+`experimentar` confere a assinatura com a chave pública do `tauri.conf.json`, instala em
+silêncio numa máquina limpa, confere a versão do exe e abre o app. A publicação só começa
+depois dos três passarem. A chave que assina as atualizações só existe no passo que monta
+o instalador, nunca no que compila. Quem decide se há o que publicar é um job curto no
+Linux, então um push sem versão nova nem chega a subir a máquina Windows. Push que só mexe
+em `docs/`, em `.md`, no `assets/banner.html` ou na `LICENSE` não gera versão; a landing
+sai pelo GitHub Pages, que publica o `docs/` da `main` sozinho. Na `develop`, um push novo
+cancela a beta que ainda estava sendo verificada ou empacotada, porque ela já nasceria
+velha; a que já está publicando termina. Na `main` cada versão espera a anterior terminar.
+
+Antes de publicar, a pipeline lê o manifesto público e recusa uma versão mais velha que a
+dele. É o que acontece ao reexecutar um run antigo. No fim ela baixa o manifesto de novo e
+confere versão, endereço e assinatura.
 
 Branch de trabalho não roda nada no push: ela é verificada quando vira PR, uma vez por
 push, e o push novo cancela a verificação anterior do mesmo PR.
@@ -160,12 +213,13 @@ Para lançar, o commit `Versao X.Y.Z` sobe o número nos lugares de sempre — `
 vai para a `main`. A pipeline lê só o `tauri.conf.json` e carimba o mesmo número no
 `Cargo.toml` na hora da build, então o binário nunca sai dizendo outro número.
 
-A nota da release é a lista dos assuntos dos commits desde a última estável publicada,
-sem os commits `Versao`: o assunto do commit é o que a pessoa lê em Configurações. Quem
-quiser escrever a nota da estável à mão empurra uma tag anotada `vX.Y.Z` antes do merge. O
-formato que o cartão de versão nova entende é: uma manchete na primeira linha, uma linha em
-branco, e depois parágrafos separados por linha em branco ou uma lista com `-`; `**trecho**`
-sai em negrito, e uma linha começando por `#` vira rótulo de seção.
+A nota da release é a lista dos assuntos dos commits desde a última estável publicada, sem
+os commits `Versao` e os `Dependencias` do Dependabot: o assunto do commit é o que a
+pessoa lê em Configurações. Quem quiser escrever a nota da estável à mão empurra uma tag
+anotada `vX.Y.Z` antes do merge. O formato que o cartão de versão nova entende é: uma
+manchete na primeira linha, uma linha em branco, e depois parágrafos separados por linha
+em branco ou uma lista com `-`; `**trecho**` sai em negrito, e uma linha começando por `#`
+vira rótulo de seção.
 
 A beta parte do número da `develop`, mas nunca fica abaixo da última estável: com a
 `v2.13.4` publicada e a `develop` ainda em `2.13.4`, a beta sai `2.13.5-beta.N`. Assim
@@ -173,6 +227,36 @@ quem liga a opção sempre recebe a beta, e quem está numa beta recebe a estáv
 assim que ela sai, porque `2.14.0` é maior que `2.14.0-beta.9`. Desligar a opção não volta
 para a estável: o app fica na beta até sair uma estável maior que ela.
 
+### Se uma versão sair com defeito
+
+**Nunca apague a release nem reutilize o número.** Quem já instalou a `X.Y.Z` só recebe um
+número maior, então republicar o mesmo não chega a ninguém. E sem a release a conta da
+próxima versão pode voltar para trás.
+
+1. Tire a versão ruim da oferta, apontando `latest` para a anterior. Quem ainda não
+   atualizou deixa de recebê-la:
+
+   ```bash
+   gh release edit v<anterior> --latest
+   ```
+
+2. Reverta ou corrija o defeito e lance a `X.Y.Z+1` pelo caminho normal. Ela vira a
+   `latest` ao ser publicada e chega também a quem ficou na ruim.
+
+O app não volta de versão sozinho: até a `X.Y.Z+1` sair, quem está na ruim precisa baixar o
+`Setup.exe` da anterior na mão.
+
+### Dependências
+
+O Dependabot abre PRs semanais para a `develop`, com o `dependabot.yml` que estiver na
+`main`, e o workflow `auditar` roda `npm audit` e `cargo audit` toda segunda-feira. Ele
+não bloqueia nada: um aviso ainda sem correção não pode travar o lançamento de um
+conserto.
+
 ## Licença
 
-MIT
+MIT.
+
+Os formatos de relatório em `src-tauri/src/dispositivo/receptores/` foram escritos a partir
+dos drivers HIDAPI do [SDL](https://github.com/libsdl-org/SDL), de Sam Lantinga e
+colaboradores, distribuído sob a [licença zlib](https://github.com/libsdl-org/SDL/blob/main/LICENSE.txt).

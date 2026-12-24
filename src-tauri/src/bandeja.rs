@@ -85,6 +85,11 @@ pub fn dica(estado: &EstadoDoControle, limiares: Limiares) -> String {
     format!("Kontro · {}\n{}", estado.nome, crate::modelo::resumo_do_estado(estado, limiares))
 }
 
+pub fn linha_do_menu(estado: &EstadoDoControle, limiares: Limiares) -> String {
+    format!("{} · {}", estado.nome, crate::modelo::resumo_do_estado(estado, limiares))
+        .replace('&', "&&")
+}
+
 pub(crate) fn estado_demo(preenchimento: Option<i32>, modo: Via) -> EstadoDoControle {
     EstadoDoControle::montar(crate::modelo::Bruto {
         via: modo,
@@ -248,6 +253,15 @@ mod testes {
     use super::*;
 
     #[test]
+    fn o_e_comercial_do_nome_aparece_no_menu() {
+        let mut estado = estado_demo(Some(50), Via::Bluetooth);
+        estado.nome = "Ana & Bia".into();
+        let linha = linha_do_menu(&estado, Limiares::PADRAO);
+        assert!(linha.starts_with("Ana && Bia · "), "{linha}");
+        assert_eq!(linha.matches('&').count(), 2);
+    }
+
+    #[test]
     fn a_dica_cabe_no_limite_da_bandeja() {
         let longo = "Controle sem fio com um nome comprido que alguém escolheu";
         let estados = [
@@ -270,6 +284,13 @@ mod testes {
             assert!(!texto.contains("--"), "{texto}");
             assert!(texto.encode_utf16().count() <= 127, "{texto}");
         }
+        let mut por_usb = estado_demo(None, Via::Cabo);
+        por_usb.nome = longo.into();
+        por_usb.leitura_antiga = true;
+        por_usb.cabo_incerto = true;
+        let texto = dica(&por_usb, Limiares::PADRAO);
+        assert!(texto.ends_with("este controle não informa a carga"), "{texto}");
+        assert!(texto.encode_utf16().count() <= 127, "{texto}");
     }
 
     #[test]

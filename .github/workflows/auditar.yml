@@ -1,0 +1,36 @@
+name: auditar
+
+# Fica fora do `verificar` de proposito: o release depende dele, e um aviso novo ainda sem
+# correcao travaria ate o lancamento de um conserto urgente. Aqui a falha so avisa.
+on:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # O agendamento roda sempre pela main, mas a correcao entra pela develop.
+  front:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: develop
+
+      - name: Avisos de seguranca do npm
+        run: npm audit
+
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: develop
+
+      - name: Instalar o cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+
+      - name: Avisos de seguranca das crates
+        run: cargo audit --file src-tauri/Cargo.lock

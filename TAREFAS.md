@@ -433,6 +433,56 @@ automático do app instalado.
 
 ---
 
+## Resolvido na revisão completa
+
+### 40. O histórico podia sumir numa queda de energia
+
+**Causa:** `history.json` e `controllers.json` eram escritos direto por cima. Cortados no
+meio, a leitura falhava, virava lista vazia e a gravação seguinte apagava o que restava.
+**Correção:** T130.
+
+### 41. Dormir o PC contava como jogo
+
+**Causa:** a sessão só fechava quando o controle desligava, e o ciclo não percebia que o
+relógio tinha pulado. Relógio voltando atrás congelava a descoberta pelo tamanho do recuo.
+**Correção:** T131.
+
+### 42. Uma queda de cinco pontos virava projeção
+
+**Causa:** `de_agora` aceitava um degrau só. Nesta máquina projetou 14,9 %/h contra 9,2 %/h de
+média na semana. **Correção:** duas quedas, medidas da primeira à última. T131.
+
+### 43. O aviso de carga baixa não voltava a tocar
+
+**Causa:** só rearmava com subida de 5 pontos de uma leitura para a outra, e carregar sobe de
+um em um. A memória era uma só para todos os controles. **Correção:** T132.
+
+### 44. DualSense por Bluetooth aparecia "no cabo"
+
+**Causa:** sem GATT e sem resposta do XInput, `no_cabo()` concluía cabo por falta de outra
+opção. Encontrado por leitura do código, ainda sem aparelho. **Correção:** T133 e T135.
+
+### 45. Esconder a pílula uma vez a escondia até reiniciar
+
+**Causa:** a escolha à mão não tinha fim. **Correção:** ela pertence ao processo do jogo. T136.
+
+### 46. Passar o mouse em maximizar mexia em outro programa
+
+**Causa:** o Win+Z do Snap saía mesmo com outra janela em foco. **Correção:** T136.
+
+### 47. O app avisava "conectado" ao abrir com o PC ocupado
+
+**Causa:** a carência de 6 s contava da criação do orquestrador, e o primeiro ciclo podia
+passar disso. Nasceu e foi corrigido nesta revisão. **Correção:** a carência conta da
+primeira observação.
+
+### 48. O fundo translúcido não aparece nas capturas do navegador
+
+A fileira de seções das Configurações passou por 50 testes no Edge e só no app real apareceu
+como faixa escura. **Lição:** fundo opaco em janela com Mica se confere no app.
+
+---
+
 ## Em aberto
 
 ### 23. Limiar e aviso por controle
@@ -476,3 +526,14 @@ valores, no `tokens.css`. O módulo gerado já expõe os do Rust, e a `Marca` us
 o `tokens.css` continua com a cópia dele, porque é a camada CSS do sistema de design, e
 gerar token de tema a partir do gerador de ícones inverte a hierarquia. São cinco valores;
 se divergirem, aparece na tela.
+
+### 49. Bateria de GameSir e Flydigi pelo receptor
+
+Os dois só respondem a um pedido de leitura, e a T135 só escuta. Há projetos abertos que já
+fazem isso: [Battery Hub](https://github.com/battery-hub/battery-hub) e
+[GamesirBatteryTray](https://github.com/WWWyyy452/GamesirBatteryTray), os dois MIT.
+
+### 50. Bluetooth fora da thread do ciclo
+
+Uma chamada do WinRT presa segura a pílula e a saída. Separar pede medir com dois controles
+ligados.

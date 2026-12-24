@@ -1,8 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Anel } from "../componentes/Anel";
 import { BotaoLerAgora } from "../componentes/BotaoLerAgora";
+import { AVISO_DO_ESQUECER, ConfirmarEsquecer } from "../componentes/ConfirmarEsquecer";
 import { Glifo } from "../componentes/Glifo";
 import { Historico } from "../componentes/Historico";
 import { Leitura } from "../componentes/Leitura";
@@ -13,6 +14,7 @@ import { Sessoes, rotuloDaSessao } from "../componentes/Sessoes";
 import {
   Amostra,
   Estado,
+  Guia as DadosDoGuia,
   Sessao,
   corDoAnel,
   useAoMudarOHistorico,
@@ -33,14 +35,21 @@ export function Resumo({ aoAbrirDiario }: { aoAbrirDiario: () => void }) {
   const estado = useEstado();
   const limiares = useLimiares();
   const [{ serie, sessoes, saude }, setDoControle] = useState<DoControle>(VAZIO);
-  const [sessao, setSessao] = useState<Sessao | null>(null);
+  const [escolhida, escolher] = useState<{ chave: string; inicio: number } | null>(null);
   const cartaoDoGrafico = useRef<HTMLElement>(null);
 
   useAoMudarOHistorico(() => {
     invoke<DoControle>("resumo_do_controle").then(setDoControle).catch(() => {});
   }, [estado?.chave, estado?.via, estado?.lidoEm]);
 
+  useEffect(() => escolher(null), [estado?.chave]);
+
   if (!estado) return null;
+
+  const sessao =
+    escolhida?.chave === estado.chave
+      ? sessoes.find((s) => s.inicio === escolhida.inicio)
+      : undefined;
 
   return (
     <>
@@ -71,6 +80,7 @@ export function Resumo({ aoAbrirDiario }: { aoAbrirDiario: () => void }) {
             comAutonomia={false}
             renomeavel={estado.quantosConhecidos < 2}
           />
+          {estado.guia && <Guia key={estado.guia.chave} guia={estado.guia} />}
           <Indicadores estado={estado} cargaCheiaMinutos={saude?.cargaCheiaMinutos ?? null} />
         </div>
 
@@ -95,7 +105,7 @@ export function Resumo({ aoAbrirDiario }: { aoAbrirDiario: () => void }) {
                 : null
             }
             autonomiaMinutos={estado.autonomiaMinutos}
-            aoSairDaJanela={() => setSessao(null)}
+            aoSairDaJanela={() => escolher(null)}
           />
           <Saude saude={saude} />
         </section>
@@ -106,16 +116,42 @@ export function Resumo({ aoAbrirDiario }: { aoAbrirDiario: () => void }) {
             escolhida={sessao?.inicio}
             aoEscolher={(s) => {
               const abrindo = sessao?.inicio !== s.inicio;
-              setSessao(abrindo ? s : null);
+              escolher(abrindo ? { chave: estado.chave, inicio: s.inicio } : null);
               if (abrindo) {
                 cartaoDoGrafico.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
               }
             }}
+            aoAbrirDiario={aoAbrirDiario}
           />
-          <button className="botao fantasma" onClick={aoAbrirDiario}>Abrir Diário</button>
         </section>
       </div>
     </>
+  );
+}
+
+function Guia({ guia }: { guia: DadosDoGuia }) {
+  const [falhou, setFalhou] = useState(false);
+  return (
+    <div className="guia">
+      <p>{guia.texto}</p>
+      {guia.link && (
+        <button
+          className="botao fantasma miudo"
+          title={guia.link}
+          onClick={() => {
+            setFalhou(false);
+            invoke("abrir_guia", { chave: guia.chave }).catch(() => setFalhou(true));
+          }}
+        >
+          Abrir o site do fabricante
+        </button>
+      )}
+      {falhou && (
+        <span className="guia-falha" role="status">
+          Não deu para abrir o navegador.
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -150,24 +186,24 @@ function Indicadores({
 
 function Esquecer({ chave }: { chave: string }) {
   const [confirmando, setConfirmando] = useState(false);
+  const botao = useRef<HTMLButtonElement>(null);
   if (!confirmando) {
     return (
-      <button className="botao fantasma" onClick={() => setConfirmando(true)}>
+      <button ref={botao} className="botao fantasma" onClick={() => setConfirmando(true)}>
         Esquecer
       </button>
     );
   }
   return (
-    <div className="confirmar">
-      <button
-        className="botao perigo miudo"
-        onClick={() => void invoke("esquecer_controle", { chave })}
-      >
-        Esquecer
-      </button>
-      <button className="botao miudo" onClick={() => setConfirmando(false)}>
-        Cancelar
-      </button>
-    </div>
+    <>
+      <p className="aviso-do-esquecer">{AVISO_DO_ESQUECER}</p>
+      <ConfirmarEsquecer
+        chave={chave}
+        aoCancelar={(voltarOFoco) => {
+          setConfirmando(false);
+          if (voltarOFoco) requestAnimationFrame(() => botao.current?.focus());
+        }}
+      />
+    </>
   );
 }

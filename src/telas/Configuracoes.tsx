@@ -1,9 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { useEffect, useId, useRef, useState } from "react";
 
-import { ATALHO_DA_PILULA, ATALHO_DE_MOVER, MODOS, salvar } from "../ajustes";
+import {
+  ATALHO_DA_PILULA,
+  ATALHO_DE_MOVER,
+  MINUTOS_DE_AVISO,
+  MODOS,
+  salvar,
+} from "../ajustes";
 import {
   Chave,
   Deslizante,
@@ -14,7 +21,7 @@ import {
   useNomeDoControle,
 } from "../componentes/Controles";
 import { Teclas } from "../componentes/Teclas";
-import { decimal, quando } from "../formato";
+import { decimal, duracao, quando } from "../formato";
 import {
   Config,
   Recusa,
@@ -88,9 +95,16 @@ export function Configuracoes({
   const [grupo, setGrupo] = useState<Grupo>("geral");
   const previaAtiva = ativa && grupo === "pilula";
 
+  const indice = useRef<HTMLElement>(null);
+
   useEffect(() => {
     if (pedidoDeVersao > 0) setGrupo("versao");
   }, [pedidoDeVersao]);
+
+  useEffect(() => {
+    const folha = indice.current?.closest(".folha");
+    if (folha) folha.scrollTop = 0;
+  }, [grupo, pedidoDeVersao]);
 
   const doRust = useConfig();
   const [recusadas, setRecusadas] = useState<string[]>([]);
@@ -106,9 +120,17 @@ export function Configuracoes({
   const solta = usePilulaSolta();
   const coberta = usePilulaCoberta();
   const recusados = useAtalhosRecusados();
+  const [escala, setEscala] = useState<number | null>(null);
+  const [opacidade, setOpacidade] = useState<number | null>(null);
+  const [arraste, setArraste] = useState<{ de: number; ate: number } | null>(null);
+  const canalBeta = useRef(false);
+  const emAndamento = useRef(false);
 
   useEffect(() => {
-    if (doRust) setCfg(doRust);
+    if (doRust) {
+      setCfg(doRust);
+      canalBeta.current = doRust.BetaUpdates;
+    }
   }, [doRust]);
 
   useEffect(() => {
@@ -118,7 +140,30 @@ export function Configuracoes({
         setVeioDe(veioDe);
       })
       .catch(() => {});
-    invoke<number>("ultima_verificacao").then(setUltima).catch(() => {});
+    const reler = () => {
+      invoke<number>("ultima_verificacao").then(setUltima).catch(() => {});
+    };
+    reler();
+    const parar = listen<VersaoNova | null>("kontro://novidade", ({ payload }) => {
+      reler();
+      if (payload) setPasso((p) => (p.tipo === "atualizado" ? { tipo: "parado" } : p));
+    });
+    return () => {
+      void parar.then((f) => f());
+    };
+  }, []);
+
+  useEffect(() => {
+    if (solta) setArraste(null);
+  }, [solta]);
+
+  useEffect(() => {
+    const parar = listen<{ monitor: number }>("kontro://pouso", ({ payload: { monitor } }) =>
+      setArraste((a) => (a?.ate === monitor ? a : { de: a?.de ?? monitor, ate: monitor })),
+    );
+    return () => {
+      void parar.then((f) => f());
+    };
   }, []);
 
   useEffect(() => {
@@ -129,15 +174,30 @@ export function Configuracoes({
   }, [previaAtiva]);
 
   useEffect(() => {
-    if (!ativa) return;
-    invoke<Tela[]>("telas").then(setTelas).catch(() => {});
-  }, [ativa]);
+    if (!previaAtiva) return;
+    const contar = () => {
+      invoke<Tela[]>("telas").then(setTelas).catch(() => {});
+    };
+    contar();
+    const parar = getCurrentWindow().onFocusChanged(({ payload }) => {
+      if (payload) contar();
+    });
+    return () => {
+      void parar.then((f) => f());
+    };
+  }, [previaAtiva]);
 
   const procurar = async () => {
     setVeioDe(null);
     setPasso({ tipo: "procurando" });
+    emAndamento.current = true;
     try {
-      const busca = await invoke<Busca>("procurar_atualizacao");
+      let canal: boolean;
+      let busca: Busca;
+      do {
+        canal = canalBeta.current;
+        busca = await invoke<Busca>("procurar_atualizacao");
+      } while (canal !== canalBeta.current);
 
       if (busca.estado === "falhou") {
         setPasso({
@@ -156,11 +216,14 @@ export function Configuracoes({
         ao: "verificar",
         motivo: "não deu para falar com o GitHub",
       });
+    } finally {
+      emAndamento.current = false;
     }
   };
 
   const atualizarAgora = async () => {
     setPasso({ tipo: "preparando" });
+    emAndamento.current = true;
     const parar = await listen<Andamento>("kontro://atualizacao", ({ payload }) => {
       if (payload.etapa === "instalando") {
         setPasso({ tipo: "instalando" });
@@ -187,6 +250,7 @@ export function Configuracoes({
         motivo: typeof e === "string" ? e : "não deu para baixar a versão nova",
       });
     } finally {
+      emAndamento.current = false;
       parar();
     }
   };
@@ -195,27 +259,49 @@ export function Configuracoes({
   const pilulaDesligada = cfg.OverlayMode === "Desligada";
   const gravar = (mudanca: Partial<Config>) => {
     setCfg({ ...cfg, ...mudanca });
-    void salvar(cfg, mudanca).then(({ config, recusadas }) => {
-      setCfg(config);
-      setRecusadas(recusadas);
-    });
+    salvar(mudanca).then(
+      ({ config, recusadas }) => {
+        setCfg(config);
+        setRecusadas(recusadas);
+      },
+      () => setCfg(cfg),
+    );
   };
-  const ocupado =
-    passo.tipo === "procurando" ||
-    passo.tipo === "preparando" ||
-    passo.tipo === "baixando" ||
-    passo.tipo === "instalando";
+  const atualizando =
+    passo.tipo === "preparando" || passo.tipo === "baixando" || passo.tipo === "instalando";
+  const ocupado = atualizando || passo.tipo === "procurando";
 
   const trocarCanal = async (BetaUpdates: boolean) => {
-    const novas = { ...cfg, BetaUpdates };
-    setCfg(novas);
-    await invoke("salvar_configuracoes", { novas });
-    if (!ocupado) await procurar();
+    setCfg({ ...cfg, BetaUpdates });
+    try {
+      const { config } = await salvar({ BetaUpdates });
+      setCfg(config);
+      canalBeta.current = config.BetaUpdates;
+    } catch {
+      setCfg(cfg);
+      return;
+    }
+    if (!emAndamento.current) await procurar();
   };
+
+  const escolherMonitor = (OverlayMonitor: number) => {
+    setArraste(null);
+    gravar({ OverlayMonitor });
+  };
+
+  const monitorDoPouso =
+    arraste &&
+    !pilulaDesligada &&
+    cfg.OverlayMonitor < 0 &&
+    arraste.de !== arraste.ate &&
+    arraste.ate >= 0 &&
+    arraste.ate < telas.length
+      ? arraste.ate
+      : null;
 
   return (
     <>
-      <nav className="indice-dos-ajustes" aria-label="Seções de configurações">
+      <nav className="indice-dos-ajustes" ref={indice} aria-label="Seções de configurações">
         {GRUPOS.map(({ id, titulo }) => (
           <button
             className="botao"
@@ -275,7 +361,7 @@ export function Configuracoes({
         <h2 id="ajustes-bateria">Bateria e avisos</h2>
         <Linha
           titulo="Carga baixa"
-          descricao="Abaixo disto o anel fica âmbar na bandeja, no resumo e na pílula e, com os avisos ligados, chega a notificação."
+          descricao="Ao chegar neste valor, o anel fica âmbar na bandeja, no resumo e na pílula e, com os avisos ligados, sai a notificação."
         >
           <Deslizante
             min={5}
@@ -294,7 +380,7 @@ export function Configuracoes({
           descricao={
             ajusteDoCritico !== null
               ? `Ajustado para ${ajusteDoCritico}% para caber abaixo da carga baixa.`
-              : "Abaixo disto fica vermelho, e a pílula aparece mesmo fora de jogo."
+              : "Ao chegar neste valor, fica vermelho, e a pílula aparece mesmo fora de jogo."
           }
         >
           <Deslizante
@@ -317,6 +403,17 @@ export function Configuracoes({
           />
         </Linha>
         <Linha
+          titulo="Avisar por tempo restante"
+          desabilitada={!cfg.NotificationsEnabled}
+          descricao="Usa o consumo medido do seu controle, então só vale depois de haver medição."
+        >
+          <Seletor
+            opcoes={minutosDeAviso(cfg.WarnMinutes)}
+            valor={cfg.WarnMinutes}
+            aoEscolher={(WarnMinutes) => gravar({ WarnMinutes })}
+          />
+        </Linha>
+        <Linha
           titulo="Avisar ao conectar"
           descricao="Uma caixa no topo quando o controle entra ou sai."
         >
@@ -328,16 +425,6 @@ export function Configuracoes({
       </section>
       <section className="grupo-de-ajustes" hidden={grupo !== "pilula"} aria-labelledby="ajustes-pilula">
         <h2 id="ajustes-pilula">Pílula e atalhos</h2>
-        <div className="previa" aria-hidden="true">
-          <MiniTela
-            x={cfg.OverlayX}
-            y={cfg.OverlayY}
-            solta={solta}
-            escala={2}
-            escalaDaPilula={cfg.OverlayScale}
-            opacidade={cfg.OverlayOpacity}
-          />
-        </div>
         <Linha
           titulo="Quando aparecer"
           descricao="Desligada, só durante um jogo em tela cheia, ou sempre."
@@ -381,6 +468,16 @@ export function Configuracoes({
             {solta ? "Prender" : "Soltar"}
           </BotaoDaLinha>
         </Linha>
+        {monitorDoPouso !== null && (
+          <Linha
+            titulo={`Deixar no Monitor ${monitorDoPouso + 1}?`}
+            descricao="Você levou a pílula para lá, mas ela segue o jogo e volta para a tela dele quando prende."
+          >
+            <button className="botao" onClick={() => escolherMonitor(monitorDoPouso)}>
+              Fixar no Monitor {monitorDoPouso + 1}
+            </button>
+          </Linha>
+        )}
         <Linha
           titulo="Monitor"
           desabilitada={pilulaDesligada || telas.length <= 1}
@@ -399,9 +496,19 @@ export function Configuracoes({
               })),
             ]}
             valor={cfg.OverlayMonitor < telas.length ? cfg.OverlayMonitor : -1}
-            aoEscolher={(OverlayMonitor) => gravar({ OverlayMonitor })}
+            aoEscolher={escolherMonitor}
           />
         </Linha>
+        <div className="previa" aria-hidden="true">
+          <MiniTela
+            x={cfg.OverlayX}
+            y={cfg.OverlayY}
+            solta={solta}
+            escala={2}
+            escalaDaPilula={escala ?? cfg.OverlayScale}
+            opacidade={opacidade ?? cfg.OverlayOpacity}
+          />
+        </div>
         <Linha
           titulo="Tamanho"
           desabilitada={pilulaDesligada}
@@ -412,7 +519,11 @@ export function Configuracoes({
             max={200}
             passo={5}
             valor={Math.round(cfg.OverlayScale * 100)}
-            aoMudar={(v) => gravar({ OverlayScale: v / 100 })}
+            aoArrastar={(v) => setEscala(v / 100 === cfg.OverlayScale ? null : v / 100)}
+            aoMudar={(v) => {
+              setEscala(null);
+              gravar({ OverlayScale: v / 100 });
+            }}
           />
         </Linha>
         <Linha
@@ -425,7 +536,11 @@ export function Configuracoes({
             max={100}
             passo={5}
             valor={Math.round(cfg.OverlayOpacity * 100)}
-            aoMudar={(v) => gravar({ OverlayOpacity: v / 100 })}
+            aoArrastar={(v) => setOpacidade(v / 100 === cfg.OverlayOpacity ? null : v / 100)}
+            aoMudar={(v) => {
+              setOpacidade(null);
+              gravar({ OverlayOpacity: v / 100 });
+            }}
           />
         </Linha>
         <h3>Atalhos</h3>
@@ -484,6 +599,7 @@ export function Configuracoes({
         </Linha>
         <Linha
           titulo="Receber versões beta"
+          desabilitada={atualizando}
           descricao="Versões de teste, publicadas antes da versão final. Podem ter defeitos que a final não terá."
         >
           <Chave ligado={cfg.BetaUpdates} aoTrocar={(v) => void trocarCanal(v)} />
@@ -493,7 +609,7 @@ export function Configuracoes({
           titulo="Rever o passo a passo"
           descricao="As seis telas que explicam o app, de novo do começo."
         >
-          <button className="botao" onClick={aoRever}>
+          <button className="botao" disabled={ocupado} onClick={aoRever}>
             Rever
           </button>
         </Linha>
@@ -518,6 +634,11 @@ export function Configuracoes({
     </>
   );
 }
+function minutosDeAviso(atual: number) {
+  const valores = [...new Set([...MINUTOS_DE_AVISO, atual])].sort((a, b) => a - b);
+  return valores.map((valor) => ({ valor, rotulo: valor > 0 ? duracao(valor) : "Desligado" }));
+}
+
 type Diagnostico =
   | { passo: "parado" | "gravando" | "falhou" }
   | { passo: "pronto"; caminho: string };

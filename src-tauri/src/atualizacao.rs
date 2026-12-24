@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::{Update, UpdaterExt};
@@ -30,6 +32,33 @@ pub enum Consulta {
 #[serde(default)]
 struct Marca {
     ultima_checagem_ms: i64,
+    versao_encontrada: Option<String>,
+}
+
+static INSTALACAO: Trava = Trava::nova();
+
+struct Trava(AtomicBool);
+
+pub struct Vez<'a>(&'a Trava);
+
+impl Trava {
+    const fn nova() -> Self {
+        Trava(AtomicBool::new(false))
+    }
+
+    fn tomar(&self) -> Option<Vez<'_>> {
+        (!self.0.swap(true, Ordering::AcqRel)).then_some(Vez(self))
+    }
+}
+
+impl Drop for Vez<'_> {
+    fn drop(&mut self) {
+        self.0 .0.store(false, Ordering::Release);
+    }
+}
+
+pub fn vez_de_instalar() -> Option<Vez<'static>> {
+    INSTALACAO.tomar()
 }
 
 #[derive(Serialize, Clone)]
@@ -60,14 +89,13 @@ pub async fn procurar(app: &AppHandle, beta: bool) -> Consulta {
                 }
             }
             Ok(None) => {}
-            Err(e) if canal == CANAL_BETA && sem_release(&e) => {}
             Err(e) => falha = Some(descrever(&e)),
         }
     }
 
     match (melhor, falha) {
         (Some(u), _) => {
-            marcar_checagem();
+            marcar_checagem(Some(u.version.clone()));
             let novidade = Novidade {
                 versao: u.version.clone(),
                 notas: u.body.clone(),
@@ -77,7 +105,7 @@ pub async fn procurar(app: &AppHandle, beta: bool) -> Consulta {
         }
         (None, Some(motivo)) => Consulta::Falhou(motivo),
         (None, None) => {
-            marcar_checagem();
+            marcar_checagem(None);
             Consulta::EmDia
         }
     }
@@ -94,21 +122,30 @@ async fn consultar(
 pub async fn instalar(app: &AppHandle, atualizacao: Box<Update>) -> Result<(), String> {
     let mut baixado: u64 = 0;
     let progresso = app.clone();
-    let fim = app.clone();
-    atualizacao
-        .download_and_install(
+    let pacote = atualizacao
+        .download(
             move |pedaco, total| {
                 baixado += pedaco as u64;
                 let _ = progresso
                     .emit("kontro://atualizacao", Andamento::Baixando { bytes: baixado, total });
             },
-            move || {
-                crate::marcar_atualizacao();
-                let _ = fim.emit("kontro://atualizacao", Andamento::Instalando);
-            },
+            || {},
         )
         .await
-        .map_err(|e| descrever(&e))
+        .map_err(|e| descrever(&e))?;
+
+    let _ = app.emit("kontro://atualizacao", Andamento::Instalando);
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::gravar_tudo(&app);
+        crate::marcar_atualizacao();
+        atualizacao.install(pacote).map_err(|e| {
+            crate::desmarcar_atualizacao();
+            descrever(&e)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn mais_nova(a: &str, b: &str) -> bool {
@@ -120,10 +157,6 @@ fn mais_nova(a: &str, b: &str) -> bool {
 
 pub fn e_beta(versao: &str) -> bool {
     semver::Version::parse(versao).map(|v| !v.pre.is_empty()).unwrap_or(false)
-}
-
-fn sem_release(erro: &tauri_plugin_updater::Error) -> bool {
-    matches!(erro, tauri_plugin_updater::Error::ReleaseNotFound)
 }
 
 fn descrever(erro: &tauri_plugin_updater::Error) -> String {
@@ -148,24 +181,60 @@ fn descrever(erro: &tauri_plugin_updater::Error) -> String {
     }
 }
 
-pub fn ultima_checagem() -> i64 {
+fn ler_marca() -> Marca {
     caminhos::ler("atualizacao.json")
-        .and_then(|t| serde_json::from_str::<Marca>(&t).ok())
-        .map(|m| m.ultima_checagem_ms)
-        .unwrap_or(0)
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
 }
 
-fn marcar_checagem() {
-    caminhos::garantir_dir();
-    let marca = Marca { ultima_checagem_ms: tempo::agora() };
+pub fn ultima_checagem() -> i64 {
+    ler_marca().ultima_checagem_ms
+}
+
+pub fn versao_encontrada() -> Option<String> {
+    ler_marca().versao_encontrada
+}
+
+pub fn falta_instalar(encontrada: Option<&str>, atual: &str) -> bool {
+    encontrada.is_some_and(|v| mais_nova(v, atual))
+}
+
+fn marcar_checagem(versao_encontrada: Option<String>) {
+    let marca = Marca { ultima_checagem_ms: tempo::agora(), versao_encontrada };
     if let Ok(t) = serde_json::to_string_pretty(&marca) {
-        let _ = std::fs::write(caminhos::arquivo("atualizacao.json"), t);
+        let _ = caminhos::gravar("atualizacao.json", &t);
     }
 }
 
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn duas_instalacoes_nao_correm_juntas() {
+        let trava = Trava::nova();
+        let primeira = trava.tomar();
+        assert!(primeira.is_some());
+        assert!(trava.tomar().is_none());
+        drop(primeira);
+        assert!(trava.tomar().is_some());
+    }
+
+    #[test]
+    fn a_versao_guardada_so_adianta_a_consulta_se_ainda_faltar_instalar() {
+        assert!(falta_instalar(Some("2.18.0"), "2.17.0"));
+        assert!(!falta_instalar(Some("2.18.0"), "2.18.0"));
+        assert!(!falta_instalar(Some("2.18.0-beta.2"), "2.18.0"));
+        assert!(!falta_instalar(Some("lixo"), "2.17.0"));
+        assert!(!falta_instalar(None, "2.17.0"));
+    }
+
+    #[test]
+    fn a_marca_gravada_sem_a_versao_ainda_vale() {
+        let marca: Marca = serde_json::from_str(r#"{"ultima_checagem_ms":42}"#).unwrap();
+        assert_eq!(marca.ultima_checagem_ms, 42);
+        assert_eq!(marca.versao_encontrada, None);
+    }
 
     #[test]
     fn a_beta_da_proxima_versao_e_mais_nova_que_a_estavel_atual() {

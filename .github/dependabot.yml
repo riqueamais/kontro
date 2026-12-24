@@ -1,0 +1,37 @@
+version: 2
+
+# O GitHub le este arquivo na main, a branch padrao; os PRs vao para a develop. O prefixo
+# deixa a pipeline tirar estes commits da nota da release.
+updates:
+  - package-ecosystem: npm
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "Dependencias"
+    groups:
+      npm:
+        update-types: [minor, patch]
+
+  - package-ecosystem: cargo
+    directory: /src-tauri
+    target-branch: develop
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "Dependencias"
+    groups:
+      cargo:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "Dependencias"
+    groups:
+      actions:
+        update-types: [minor, patch]

@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import { flushSync } from "react-dom";
 
 import { Amostra, useLimiares } from "../estado";
-import { diaEMes, diasAtras, duracao, hora, quando, taxa } from "../formato";
+import { diaEMes, diasAtras, duracao, hora, quando, taxa, taxaMedida } from "../formato";
 import "./historico.css";
 
 const DIA = 86_400_000;
@@ -289,6 +289,8 @@ export function Historico({
       End: amostras.length - 1,
     }[e.key];
     if (e.key === "Escape") {
+      if (!sob) return;
+      e.preventDefault();
       setSob(null);
       return;
     }
@@ -386,18 +388,7 @@ export function Historico({
               )}
             </svg>
             {sob && !compacto && (
-              <div
-                className={`dica${y(sob.p) < 40 ? " abaixo" : ""}`}
-                role="status"
-                aria-live="polite"
-                style={{ left: x(sob.t), top: y(sob.p) }}
-              >
-                <span className="dica-valor">{sob.p}%</span>
-                <span className="dica-quando">
-                  {quando(sob.t)}
-                  {sob.via && ` · ${NOME_DA_VIA[sob.via]}`}
-                </span>
-              </div>
+              <Dica amostra={sob} x={x(sob.t)} y={y(sob.p)} largura={LARGURA} />
             )}
           </div>
 
@@ -414,6 +405,40 @@ export function Historico({
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+function Dica({
+  amostra,
+  x,
+  y,
+  largura,
+}: {
+  amostra: Amostra;
+  x: number;
+  y: number;
+  largura: number;
+}) {
+  const caixa = useRef<HTMLDivElement>(null);
+  const [metade, setMetade] = useState(0);
+  useLayoutEffect(() => {
+    if (caixa.current) setMetade(caixa.current.offsetWidth / 2);
+  }, [amostra, largura]);
+
+  return (
+    <div
+      ref={caixa}
+      className={`dica${y < 40 ? " abaixo" : ""}`}
+      role="status"
+      aria-live="polite"
+      style={{ left: Math.max(metade, Math.min(x, largura - metade)), top: y }}
+    >
+      <span className="dica-valor">{amostra.p}%</span>
+      <span className="dica-quando">
+        {quando(amostra.t)}
+        {amostra.via && ` · ${NOME_DA_VIA[amostra.via]}`}
+      </span>
     </div>
   );
 }
@@ -536,7 +561,8 @@ function resumoDaSessao(amostras: Amostra[], janela: Janela): string {
   const ate = amostras[amostras.length - 1].p;
   const minutos = Math.round((janela.fim - janela.inicio) / 60_000);
   const partes = [quando(amostras[0].t), `${de}% → ${ate}%`, duracao(minutos)];
-  if (de > ate && minutos > 0) partes.push(taxa(((de - ate) * 60) / minutos));
+  const porHora = taxaMedida(de, ate, minutos);
+  if (porHora !== null) partes.push(taxa(porHora));
   return partes.join(" · ");
 }
 

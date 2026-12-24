@@ -135,3 +135,12 @@
   white-space: normal;
   gap: var(--space-1);
 }
+
+@media (forced-colors: active) {
+  .painel .rapidos .botao[aria-pressed="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    border-color: Highlight;
+    color: HighlightText;
+  }
+}
