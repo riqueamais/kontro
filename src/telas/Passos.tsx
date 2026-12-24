@@ -228,11 +228,12 @@ function folha(passo: number, { cfg, solta, recusados, estado, pouso }: Contexto
               </div>
             </div>
           </div>
-          <h1>No cabo não existe porcentagem</h1>
+          <h1>No cabo, a porcentagem pode sumir</h1>
           <p>
-            Plugado, o controle troca de protocolo e para de publicar a carga exata — o que sobra
-            erra feio. Em vez de inventar um número, o Kontro mostra a última leitura com a hora e a
-            data em que ela foi medida.
+            Plugado, o controle do Xbox troca de protocolo e para de publicar a carga exata — o que
+            sobra erra feio. Em vez de inventar um número, o Kontro mostra a última leitura com a
+            hora e a data em que ela foi medida. Quando o modelo informa a carga também no cabo, ela
+            aparece.
           </p>
         </>
       );

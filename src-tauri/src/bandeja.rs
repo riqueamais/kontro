@@ -284,6 +284,13 @@ mod testes {
             assert!(!texto.contains("--"), "{texto}");
             assert!(texto.encode_utf16().count() <= 127, "{texto}");
         }
+        let mut por_usb = estado_demo(None, Via::Cabo);
+        por_usb.nome = longo.into();
+        por_usb.leitura_antiga = true;
+        por_usb.cabo_incerto = true;
+        let texto = dica(&por_usb, Limiares::PADRAO);
+        assert!(texto.ends_with("este controle não informa a carga"), "{texto}");
+        assert!(texto.encode_utf16().count() <= 127, "{texto}");
     }
 
     #[test]

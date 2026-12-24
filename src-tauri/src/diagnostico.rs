@@ -1,9 +1,10 @@
 use std::fmt::Write;
 
 use crate::dispositivo::descoberta::{self, Controle};
+use crate::dispositivo::receptores::{self, Exame, Identidade};
 use crate::dispositivo::{gatt, hid, pnp, vigia, xinput};
 use crate::historico::Sessao;
-use crate::modelo::EstadoDoControle;
+use crate::modelo::{EstadoDoControle, Precisao};
 
 pub struct AoVivo<'a> {
     pub principal: &'a str,
@@ -30,6 +31,7 @@ pub fn escrever(caminho: &str, ao_vivo: Option<AoVivo>) -> std::io::Result<()> {
     secao_bluetooth(&mut t, &enderecos);
     secao_pnp(&mut t, &controles);
     secao_hid(&mut t, &controles);
+    secao_receptores(&mut t, &controles);
     secao_descoberta(&mut t, &controles);
     secao_tela(&mut t, ao_vivo.as_ref().and_then(|v| v.pilula));
     match ao_vivo {
@@ -173,6 +175,52 @@ fn secao_hid(t: &mut String, controles: &[Controle]) {
         let _ = writeln!(t, "   {}: {resposta}", c.nome);
     }
     let _ = writeln!(t);
+}
+
+fn secao_receptores(t: &mut String, controles: &[Controle]) {
+    let _ = writeln!(t, "=== Carga escutada dos relatorios do controle ===");
+    let _ = writeln!(t, "   So escuta: nada e enviado ao controle nem ao receptor.");
+
+    let mut algum = false;
+    for c in controles {
+        let Some(quem) = c.identidade() else { continue };
+        algum = true;
+        let leitor = quem.leitor();
+        let exame = leitor
+            .filter(|_| !c.id_hid.is_empty())
+            .map(|l| receptores::escutar(l, quem.pid, &c.id_hid, c.por_bluetooth()));
+        let _ = writeln!(t, "   {}", c.nome);
+        let _ = writeln!(t, "      {}", descrever_exame(quem, leitor.map(|l| l.nome), exame));
+    }
+    if !algum {
+        let _ = writeln!(t, "   (nenhum controle com fabricante e modelo conhecidos)");
+    }
+    let _ = writeln!(t);
+}
+
+fn descrever_exame(quem: Identidade, leitor: Option<&str>, exame: Option<Exame>) -> String {
+    let mut linha = format!(
+        "vid={:04x} pid={:04x}   leitor={}",
+        quem.vid,
+        quem.pid,
+        leitor.unwrap_or("nenhum")
+    );
+    let Some(exame) = exame else { return linha };
+
+    if let (Some(tamanho), Some(id)) = (exame.tamanho, exame.id) {
+        let _ = write!(linha, "   ultimo relatorio: id=0x{id:02x} com {tamanho} bytes");
+    }
+    let _ = match exame.resultado {
+        Ok(carga) => write!(
+            linha,
+            "   leu {}{}   {:?}",
+            carga.leitura.valor,
+            if carga.leitura.precisao == Precisao::Exata { "%" } else { " de 3" },
+            carga.energia
+        ),
+        Err(motivo) => write!(linha, "   nao leu: {}", motivo.descrever()),
+    };
+    linha
 }
 
 fn secao_vigia(t: &mut String) {
@@ -343,7 +391,11 @@ fn secao_do_app(t: &mut String, v: &AoVivo) {
             if estado.leitura_antiga { "(ultima conhecida)" } else { "(ao vivo)" }
         );
         if estado.via == Via::Cabo {
-            let _ = writeln!(t, "      carregando={}", estado.carregando);
+            let _ = writeln!(
+                t,
+                "      carregando={}   cabo confirmado={}",
+                estado.carregando, !estado.cabo_incerto
+            );
         }
         if let Some(a) = &estado.autonomia {
             let _ = writeln!(t, "      autonomia: {a}");
@@ -417,6 +469,20 @@ mod testes {
         );
         assert_eq!(mascarar("hid:c0ce6mi0381f2e3d4c0000004d1e55b2f16f11cf"), "hid:***11cf");
         assert_eq!(mascarar("xinput:0"), "xinput:0");
+    }
+
+    #[test]
+    fn o_exame_diz_o_que_leu_ou_por_que_nao_leu() {
+        use crate::dispositivo::receptores::Motivo;
+
+        let quem = Identidade { vid: 0x2dc8, pid: 0x6012 };
+        let curto = Exame { tamanho: Some(12), id: Some(4), resultado: Err(Motivo::Curto) };
+        assert_eq!(
+            descrever_exame(quem, Some("8BitDo"), Some(curto)),
+            "vid=2dc8 pid=6012   leitor=8BitDo   ultimo relatorio: id=0x04 com 12 bytes   \
+             nao leu: relatorio curto demais para trazer a carga"
+        );
+        assert_eq!(descrever_exame(quem, None, None), "vid=2dc8 pid=6012   leitor=nenhum");
     }
 
     #[test]

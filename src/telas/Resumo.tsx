@@ -14,6 +14,7 @@ import { Sessoes, rotuloDaSessao } from "../componentes/Sessoes";
 import {
   Amostra,
   Estado,
+  Guia as DadosDoGuia,
   Sessao,
   corDoAnel,
   useAoMudarOHistorico,
@@ -79,6 +80,7 @@ export function Resumo({ aoAbrirDiario }: { aoAbrirDiario: () => void }) {
             comAutonomia={false}
             renomeavel={estado.quantosConhecidos < 2}
           />
+          {estado.guia && <Guia key={estado.guia.chave} guia={estado.guia} />}
           <Indicadores estado={estado} cargaCheiaMinutos={saude?.cargaCheiaMinutos ?? null} />
         </div>
 
@@ -124,6 +126,32 @@ export function Resumo({ aoAbrirDiario }: { aoAbrirDiario: () => void }) {
         </section>
       </div>
     </>
+  );
+}
+
+function Guia({ guia }: { guia: DadosDoGuia }) {
+  const [falhou, setFalhou] = useState(false);
+  return (
+    <div className="guia">
+      <p>{guia.texto}</p>
+      {guia.link && (
+        <button
+          className="botao fantasma miudo"
+          title={guia.link}
+          onClick={() => {
+            setFalhou(false);
+            invoke("abrir_guia", { chave: guia.chave }).catch(() => setFalhou(true));
+          }}
+        >
+          Abrir o site do fabricante
+        </button>
+      )}
+      {falhou && (
+        <span className="guia-falha" role="status">
+          Não deu para abrir o navegador.
+        </span>
+      )}
+    </div>
   );
 }
 

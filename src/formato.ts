@@ -91,6 +91,11 @@ export function ligacao(estado: Estado): string {
 }
 
 function conectadoSemLeitura(estado: Estado): string {
+  if (estado.caboIncerto) {
+    return estado.temLeitor
+      ? "Ligado por USB, ainda sem leitura da carga"
+      : "Ligado por USB, este controle não informa a carga";
+  }
   if (estado.via === "Cabo") {
     const abertura = estado.carregando ? "Carregando no cabo" : "No cabo";
     return `${abertura}, sem informar a carga`;
