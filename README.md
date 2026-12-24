@@ -24,28 +24,66 @@ O Kontro não depende de marca nem de modelo. A descoberta funciona assim:
 Quem não declara ser um controle nunca entra na lista. Teclado, mouse e fone continuam
 invisíveis para o app mesmo tendo bateria e estando pareados.
 
+### Sem Bluetooth: o que o próprio controle envia
+
+Por receptor ou por cabo não há GATT. Alguns modelos, porém, mandam a carga no mesmo
+relatório que leva os botões, e o Kontro **só escuta** esse relatório, de 20 em 20 segundos.
+Nenhum comando é enviado ao controle nem ao receptor: pedir a carga trocaria o modo de
+alguns deles e atrapalharia o jogo.
+
+| Família | O que o Kontro lê |
+|---|---|
+| 8BitDo SF30 Pro, SN30 Pro, Pro 2 e Pro 3 | Porcentagem, só quando o controle já está no modo completo |
+| 8BitDo Ultimate 2 (firmware 1.03 ou mais novo), Ultimate 3 e 3C+ | Porcentagem |
+| DualShock 4, por cabo e pelo adaptador USB da Sony | Porcentagem em degraus de 10 |
+| DualSense e DualSense Edge, por cabo | Porcentagem em degraus de 10 |
+| Nacon Revolution 5 Pro, Razer Wolverine V2 Pro e Raiju V3 Pro, no receptor em modo PS5 | Porcentagem em degraus de 10 |
+| HORI para Steam | Porcentagem em degraus de 10 |
+| Nintendo Switch Pro | Um de quatro níveis, só quando o controle já está no modo completo |
+
+DualShock 4 e DualSense por Bluetooth só enviam a carga depois que um jogo ou programa liga
+o modo completo. Quando isso já aconteceu, o Kontro lê; ele nunca liga esse modo.
+
+O que ele **não** lê:
+
+- 8BitDo em modo X: nesse modo o controle se apresenta como um de Xbox e não envia a
+  carga. O modo D envia em alguns modelos, mas alguns jogos podem não reconhecer o controle
+- 8BitDo Ultimate 2C, que não informa a carga em modo nenhum
+- Flydigi, NVIDIA Shield e Steam Controller, que só respondem a um comando
+- Receptores de outras marcas que não publicam a carga
+
+**Nada desta seção foi provado em um aparelho real.** Os formatos vêm do código do
+[SDL](https://github.com/libsdl-org/SDL) e os testes usam relatórios montados a partir
+dele. O `--diagnose` mostra, por controle, o fabricante e o modelo, o leitor escolhido, o
+tamanho e o id do último relatório e o motivo quando não houve leitura.
+
 ## Como ele sabe se o controle está no cabo
 
 A ordem é da prova mais direta para a menos. Se o controle foi encontrado por uma
 interface Bluetooth, ele está sem fio e não há o que perguntar — um DualSense nem aparece
 para o XInput, e um Xbox por Bluetooth se declara a ele como tipo desconhecido. Só quando
-não há endereço nenhum a resposta vem do XInput, que distingue cabo de bateria no próprio
-relatório.
+não há endereço nenhum a resposta vem do controle, se ele diz que está carregando ou na
+bateria, e depois do XInput, que distingue cabo de bateria no próprio relatório.
+
+Muito receptor sem fio se declara ao XInput como controle com fio. Por isso "no cabo" só
+aparece quando o próprio controle confirma ou quando ele é da Microsoft. Nos outros casos o
+app diz **ligado por USB**, que é só o que dá para saber.
 
 Presença vale pelo instante em que foi medida. O Windows avisa quando a interface aparece
 e some, e é esse aviso que dispara a varredura — não um relógio.
 
 ## O que acontece no cabo
 
-**Não existe percentual quando o controle está no cabo.** Isso não é limitação do app.
+**Um controle do Xbox no cabo não informa o percentual.** Isso não é limitação do app.
 
-Ao ser plugado, o controle troca de protocolo e o GATT Battery Service desaparece. O que
+Ao ser plugado, ele troca de protocolo e o GATT Battery Service desaparece. O que
 sobra é a escala grosseira de quatro níveis do protocolo GIP, que erra feio: medindo um
 controle com 77% de carga real, ela reportava 100%.
 
 Por isso, no cabo, o Kontro mostra a **última leitura conhecida, com a hora e a data** em
 vez de inventar um número. Mostrar nada é melhor que mostrar errado — e uma leitura de
-outro dia diz na tela que é de outro dia.
+outro dia diz na tela que é de outro dia. Os modelos da tabela acima continuam informando a
+carga no cabo, e nesses o número aparece.
 
 ## Instalação
 
@@ -217,4 +255,8 @@ conserto.
 
 ## Licença
 
-MIT
+MIT.
+
+Os formatos de relatório em `src-tauri/src/dispositivo/receptores/` foram escritos a partir
+dos drivers HIDAPI do [SDL](https://github.com/libsdl-org/SDL), de Sam Lantinga e
+colaboradores, distribuído sob a [licença zlib](https://github.com/libsdl-org/SDL/blob/main/LICENSE.txt).
