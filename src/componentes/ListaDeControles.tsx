@@ -1,8 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 
-import { Estado, Limiares, corDoAnel, useControles, useLimiares } from "../estado";
+import { salvar as salvarAjustes } from "../ajustes";
+import { Estado, Limiares, corDoAnel, useConfig, useControles, useLimiares } from "../estado";
+import { ligacao } from "../formato";
 import { Anel } from "./Anel";
+import { AVISO_DO_ESQUECER, ConfirmarEsquecer } from "./ConfirmarEsquecer";
 import { Glifo } from "./Glifo";
 import "./lista.css";
 
@@ -16,7 +19,17 @@ export function ListaDeControles({
   const controles = useControles();
   const limiares = useLimiares();
   const [editando, setEditando] = useState<string | null>(null);
+  const [falhou, setFalhou] = useState(false);
+  const fixado = useConfig()?.PinnedController;
   const titulo = useRef<HTMLDivElement>(null);
+
+  const fixar = (chave: string) => {
+    setFalhou(false);
+    salvarAjustes({ PinnedController: chave === fixado ? "" : chave }).catch(() =>
+      setFalhou(true),
+    );
+  };
+
   if (controles.length < (sempre ? 1 : 2)) return null;
   return (
     <div className={`lista${sempre ? " solta" : ""}`}>
@@ -29,13 +42,20 @@ export function ListaDeControles({
           controle={c}
           limiares={limiares}
           principal={c.chave === principal}
-          podeEsquecer={sempre}
+          fixado={c.chave === fixado}
+          aoFixar={controles.length > 1 ? () => fixar(c.chave) : undefined}
+          compacta={!sempre}
           editando={editando === c.chave}
           aoEditar={() => setEditando(c.chave)}
           aoSair={() => setEditando(null)}
           aoEsquecer={() => titulo.current?.focus()}
         />
       ))}
+      {falhou && (
+        <div className="lista-falha" role="status">
+          Não foi possível trocar o controle da bandeja.
+        </div>
+      )}
     </div>
   );
 }
@@ -43,7 +63,9 @@ function Linha({
   controle,
   limiares,
   principal,
-  podeEsquecer,
+  fixado,
+  aoFixar,
+  compacta,
   editando,
   aoEditar,
   aoSair,
@@ -52,7 +74,9 @@ function Linha({
   controle: Estado;
   limiares: Limiares;
   principal: boolean;
-  podeEsquecer: boolean;
+  fixado: boolean;
+  aoFixar?: () => void;
+  compacta: boolean;
   editando: boolean;
   aoEditar: () => void;
   aoSair: () => void;
@@ -66,7 +90,6 @@ function Linha({
     if (voltarOFoco) requestAnimationFrame(() => nome.current?.focus());
   };
   const [confirmando, setConfirmando] = useState(false);
-  const confirmar = useRef<HTMLButtonElement>(null);
   const cancelar = (voltarOFoco = true) => {
     setConfirmando(false);
     if (voltarOFoco) requestAnimationFrame(() => esquecer.current?.focus());
@@ -84,9 +107,14 @@ function Linha({
     }
     sair(voltarOFoco);
   };
-  const removivel = podeEsquecer && controle.via === "Desligado";
+  const selo = fixado ? (principal ? "fixo na bandeja" : "fixo") : principal ? "na bandeja" : null;
+  const removivel = !compacta && controle.via === "Desligado";
   return (
-    <div className={`item${principal ? " principal" : ""}`}>
+    <div
+      className={["item", principal && "principal", confirmando && "confirmando"]
+        .filter(Boolean)
+        .join(" ")}
+    >
       <Anel
         valor={controle.preenchimento}
         cor={corDoAnel(controle, limiares)}
@@ -108,7 +136,10 @@ function Linha({
             onBlur={() => salvar(false)}
             onKeyDown={(e) => {
               if (e.key === "Enter") salvar();
-              if (e.key === "Escape") sair();
+              if (e.key === "Escape") {
+                e.preventDefault();
+                sair();
+              }
             }}
           />
         ) : (
@@ -130,55 +161,28 @@ function Linha({
                 />
               </svg>
             </button>
-            {principal && <span className="item-selo">na bandeja</span>}
+            {selo && !compacta && <span className="item-selo">{selo}</span>}
           </span>
         )}
         <div className="item-estado">
           {confirmando
-            ? "Some da lista e leva o histórico e as sessões junto."
-            : controle.via === "Desligado"
-              ? controle.preenchimento !== null
-                ? `desconectado · ${controle.textoDaCarga} na última leitura`
-                : "desconectado"
-              : controle.conectadoSemCarga
-                ? controle.textoDaLigacao
-                : `${controle.textoDaCarga} · ${controle.textoDaLigacao}`}
+            ? AVISO_DO_ESQUECER
+            : (selo && compacta ? `${selo} · ` : "") + descrever(controle)}
         </div>
       </div>
       {removivel &&
         (confirmando ? (
-          <div
-            className="confirmar"
-            onKeyDown={(e) => {
-              if (e.key === "Escape") cancelar();
-            }}
-            onBlur={(e) => {
-              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) cancelar(false);
-            }}
-          >
-            <button
-              ref={confirmar}
-              className="botao perigo miudo"
-              onClick={() => {
-                aoEsquecer();
-                void invoke("esquecer_controle", { chave: controle.chave });
-              }}
-            >
-              Esquecer
-            </button>
-            <button className="botao miudo" onClick={() => cancelar()}>
-              Cancelar
-            </button>
-          </div>
+          <ConfirmarEsquecer
+            chave={controle.chave}
+            aoCancelar={cancelar}
+            aoConfirmar={aoEsquecer}
+          />
         ) : (
           <button
             ref={esquecer}
             className="esquecer"
             aria-label="Esquecer este controle"
-            onClick={() => {
-              setConfirmando(true);
-              requestAnimationFrame(() => confirmar.current?.focus());
-            }}
+            onClick={() => setConfirmando(true)}
           >
             <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
               <path
@@ -192,6 +196,36 @@ function Linha({
             </svg>
           </button>
         ))}
+      {aoFixar && !confirmando && (
+        <button
+          className="fixar"
+          aria-label={`Fixar ${controle.nome} na bandeja`}
+          aria-pressed={fixado}
+          title={fixado ? "Soltar da bandeja" : "Fixar na bandeja"}
+          onClick={aoFixar}
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <path
+              d="M5.4 2h5.2l-.7 4.3 2.3 2.5H3.8l2.3-2.5Z"
+              className="cabeca-do-alfinete"
+              stroke="currentColor"
+              strokeWidth="1.3"
+              strokeLinejoin="round"
+            />
+            <path d="M8 8.8V14" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+          </svg>
+        </button>
+      )}
     </div>
   );
+}
+
+function descrever(controle: Estado): string {
+  if (controle.via === "Desligado") {
+    return controle.preenchimento !== null
+      ? `desconectado · ${controle.textoDaCarga} na última leitura`
+      : "desconectado";
+  }
+  if (controle.conectadoSemCarga) return ligacao(controle);
+  return `${controle.textoDaCarga} · ${ligacao(controle)}`;
 }

@@ -93,26 +93,84 @@
   margin-top: var(--space-1);
   font-size: var(--fs-caption);
   color: var(--text-tertiary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .lista.solta {
-  margin-top: var(--space-5);
+  margin: var(--space-3) 0;
   padding-top: 0;
   border-top: 0;
 }
 .lista.solta .item {
+  min-height: 40px;
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
   border-color: var(--stroke);
+  border-radius: 0;
   background: var(--surface);
-  margin-bottom: var(--space-2);
-  padding: var(--space-3) var(--space-4);
 }
-.lista.solta .item.principal {
-  border-color: var(--stroke-strong);
+.lista.solta .item + .item {
+  border-top: 0;
+}
+.lista.solta .lista-titulo + .item {
+  border-top-left-radius: var(--radius-card);
+  border-top-right-radius: var(--radius-card);
+}
+.lista.solta .item:last-of-type {
+  border-bottom-left-radius: var(--radius-card);
+  border-bottom-right-radius: var(--radius-card);
+}
+.lista.solta .item:not(.confirmando) .item-texto {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.lista.solta .item:not(.confirmando) .item-cabeca,
+.lista.solta .item:not(.confirmando) .renomear {
+  flex: 1;
+}
+.lista.solta .item:not(.confirmando) .item-estado {
+  flex: 0 1 auto;
+  margin-top: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lista .fixar {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-field);
+  background: transparent;
+  color: var(--text-tertiary);
+  transition:
+    background var(--motion-fast) var(--curva),
+    color var(--motion-fast) var(--curva);
+}
+.lista .fixar .cabeca-do-alfinete {
+  fill: none;
+}
+.lista .fixar:hover {
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  color: var(--text-secondary);
+}
+.lista .fixar[aria-pressed="true"] {
+  border-color: var(--marca);
+  background: var(--marca-suave);
+  color: var(--marca-texto);
+}
+.lista .fixar[aria-pressed="true"] .cabeca-do-alfinete {
+  fill: currentColor;
+}
+.lista .lista-falha {
+  margin-top: var(--space-2);
+  font-size: var(--fs-caption);
+  color: var(--atencao);
 }
 .lista .esquecer {
+  flex: 0 0 auto;
   width: 32px;
   height: 32px;
   display: grid;
@@ -135,16 +193,19 @@
   background: var(--surface-alt);
   color: var(--red);
 }
-.lista .confirmar {
-  display: flex;
-  gap: var(--space-2);
-}
-
 .lista .esquecer:active {
   background: color-mix(in srgb, var(--text-primary) 4%, transparent);
   color: var(--text-secondary);
 }
 
-.lista .confirmar .botao {
-  min-height: var(--altura-controle);
+@media (forced-colors: active) {
+  .lista .item.principal {
+    border-color: Highlight;
+  }
+  .lista .fixar[aria-pressed="true"] {
+    forced-color-adjust: none;
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
 }

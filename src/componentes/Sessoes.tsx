@@ -1,22 +1,23 @@
 import { useState } from "react";
 
 import { Sessao } from "../estado";
-import { duracao, quando, taxa as porHoraEmTexto } from "../formato";
+import { duracao, minutosDaSessao, quando, taxa, taxaMedida } from "../formato";
 import { IconeDoJogo } from "./IconeDoJogo";
 import "./sessoes.css";
 
 const QUANTAS_DE_CADA_VEZ = 5;
-const MINUTOS_PARA_TAXA = 20;
 const MINUTOS_PARA_VIRAR_SESSAO = 10;
 
 export function Sessoes({
   sessoes,
   escolhida,
   aoEscolher,
+  aoAbrirDiario,
 }: {
   sessoes: Sessao[];
   escolhida?: number | null;
   aoEscolher?: (s: Sessao) => void;
+  aoAbrirDiario: () => void;
 }) {
   const [quantas, setQuantas] = useState(QUANTAS_DE_CADA_VEZ);
 
@@ -39,7 +40,8 @@ export function Sessoes({
       )}
 
       {sessoes.slice(0, quantas).map((s) => {
-        const porHora = taxa(s);
+        const minutos = minutosDaSessao(s);
+        const porHora = taxaMedida(s.de, s.ate, minutos);
         const aberta = escolhida === s.inicio;
         return (
           <button
@@ -54,43 +56,39 @@ export function Sessoes({
               <span className="sessao-titulo">{s.jogo ?? quando(s.inicio)}</span>
               <span className="sessao-quando">
                 {s.jogo && `${quando(s.inicio)} · `}
-                {duracao(minutos(s))}
+                {duracao(minutos)}
               </span>
             </span>
 
             <span className="sessao-numeros">
               <span className={`sessao-carga${s.ate < s.de ? " gastou" : ""}`}>{gasto(s)}</span>
-              {porHora && <span className="sessao-taxa">{porHora}</span>}
+              {porHora !== null && <span className="sessao-taxa">{taxa(porHora)}</span>}
             </span>
           </button>
         );
       })}
 
-      {sessoes.length > quantas && (
-        <button className="mais" onClick={() => setQuantas((n) => n + QUANTAS_DE_CADA_VEZ)}>
-          mais {Math.min(QUANTAS_DE_CADA_VEZ, sessoes.length - quantas)}
+      <div className="sessoes-rodape">
+        {sessoes.length > quantas && (
+          <button
+            className="botao fantasma"
+            onClick={() => setQuantas((n) => n + QUANTAS_DE_CADA_VEZ)}
+          >
+            Mostrar mais {Math.min(QUANTAS_DE_CADA_VEZ, sessoes.length - quantas)}
+          </button>
+        )}
+        <button className="botao fantasma" onClick={aoAbrirDiario}>
+          Abrir Diário
         </button>
-      )}
+      </div>
     </div>
   );
-}
-
-function minutos(s: Sessao): number {
-  return Math.round((s.fim - s.inicio) / 60_000);
 }
 
 function gasto(s: Sessao): string {
   const delta = s.ate - s.de;
   if (delta === 0) return "0%";
   return `${delta > 0 ? "+" : "−"}${Math.abs(delta)}%`;
-}
-
-function taxa(s: Sessao): string {
-  const gastou = s.de - s.ate;
-  const min = minutos(s);
-  if (gastou <= 0 || min < MINUTOS_PARA_TAXA) return "";
-  const porHora = (gastou * 60) / min;
-  return porHoraEmTexto(porHora);
 }
 
 export function rotuloDaSessao(s: Sessao): string {
