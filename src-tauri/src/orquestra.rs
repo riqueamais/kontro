@@ -132,6 +132,9 @@ impl Orquestrador {
         tela_cheia: bool,
         previa: bool,
     ) {
+        if crate::saindo(app) {
+            return;
+        }
         let Some(janela) = app.get_webview_window(janelas::SOBREPOSICAO) else { return };
 
         if solta {

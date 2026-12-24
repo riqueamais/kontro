@@ -62,6 +62,7 @@ pub struct Compartilhado {
     veio_de: Mutex<Option<String>>,
     icone_do_painel: Mutex<Option<(f64, f64)>>,
     altura_do_painel: Mutex<f64>,
+    saida: Saida,
 }
 
 pub(crate) enum Pedido {
@@ -158,11 +159,13 @@ pub fn executar() {
         veio_de: Mutex::new(None),
         icone_do_painel: Mutex::new(None),
         altura_do_painel: Mutex::new(ALTURA_INICIAL_DO_PAINEL),
+        saida: Saida::default(),
     });
 
     let (envio, recebimento) = mpsc::channel::<Pedido>();
     let ao_encerrar = envio.clone();
     let envio_do_ciclo = envio.clone();
+    let ao_sair = compartilhado.clone();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -329,24 +332,24 @@ pub fn executar() {
         .build(tauri::generate_context!())
         .expect("não foi possível iniciar o Kontro");
 
-    let saida = Arc::new(Saida::default());
     app.run(move |app, evento| match evento {
-        tauri::RunEvent::ExitRequested { code, api, .. } => match saida.pedir() {
+        tauri::RunEvent::ExitRequested { code, api, .. } => match ao_sair.saida.pedir() {
             PassoDaSaida::Sair => {}
             PassoDaSaida::Esperar => api.prevent_exit(),
             PassoDaSaida::Gravar => {
                 api.prevent_exit();
                 guardar_geometria(app);
                 sumir_da_vista(app);
-                let (app, envio, saida) = (app.clone(), ao_encerrar.clone(), saida.clone());
+                let (app, envio, c) = (app.clone(), ao_encerrar.clone(), ao_sair.clone());
                 std::thread::spawn(move || {
                     pedir_ao_ciclo(&envio, Pedido::Encerrar, ESPERA_PELO_CICLO);
-                    saida.concluir();
+                    c.saida.concluir();
                     app.exit(code.unwrap_or(0));
                 });
             }
         },
-        tauri::RunEvent::Exit if !saida.concluida() => {
+        tauri::RunEvent::Exit if !ao_sair.saida.concluida() => {
+            ao_sair.saida.pedir();
             guardar_geometria(app);
             pedir_ao_ciclo(&ao_encerrar, Pedido::Encerrar, ESPERA_AO_DESLIGAR_O_WINDOWS);
         }
@@ -382,6 +385,10 @@ impl Saida {
         }
     }
 
+    fn comecou(&self) -> bool {
+        self.pedida.load(Ordering::SeqCst)
+    }
+
     fn concluir(&self) {
         self.gravada.store(true, Ordering::SeqCst);
     }
@@ -389,6 +396,10 @@ impl Saida {
     fn concluida(&self) -> bool {
         self.gravada.load(Ordering::SeqCst)
     }
+}
+
+pub(crate) fn saindo(app: &AppHandle) -> bool {
+    app.try_state::<Arc<Compartilhado>>().is_some_and(|c| c.saida.comecou())
 }
 
 fn pedir_ao_ciclo(
@@ -408,7 +419,7 @@ pub(crate) fn gravar_tudo(app: &AppHandle) {
 }
 
 fn sumir_da_vista(app: &AppHandle) {
-    for rotulo in [janelas::PRINCIPAL, janelas::PAINEL] {
+    for rotulo in [janelas::PRINCIPAL, janelas::PAINEL, janelas::SOBREPOSICAO, janelas::AVISO] {
         if let Some(janela) = app.get_webview_window(rotulo) {
             let _ = janela.hide();
         }
@@ -814,6 +825,9 @@ fn atualizar_bandeja(
     ultimo: &mut String,
     ultima_dica: &mut String,
 ) {
+    if saindo(app) {
+        return;
+    }
     let Some(bandeja) = app.tray_by_id("kontro") else { return };
 
     let dica = bandeja::dica(estado, limiares);
@@ -1426,7 +1440,9 @@ mod testes {
     #[test]
     fn a_saida_segura_o_primeiro_pedido_e_libera_depois_de_gravar() {
         let saida = Saida::default();
+        assert!(!saida.comecou());
         assert_eq!(saida.pedir(), PassoDaSaida::Gravar);
+        assert!(saida.comecou());
         assert_eq!(saida.pedir(), PassoDaSaida::Esperar);
         assert!(!saida.concluida());
         saida.concluir();
