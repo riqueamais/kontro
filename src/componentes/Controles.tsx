@@ -174,10 +174,12 @@ export function Seletor<T extends string | number>({
   const [marcado, setMarcado] = useState(0);
   const raiz = useRef<HTMLSpanElement>(null);
   const botao = useRef<HTMLButtonElement>(null);
+  const lista = useRef<HTMLUListElement>(null);
   const atual = opcoes.find((o) => o.valor === valor);
 
   useEffect(() => {
     if (!aberto) return;
+    lista.current?.scrollIntoView({ block: "nearest" });
     const fora = (e: PointerEvent) => {
       if (!raiz.current?.contains(e.target as Node)) setAberto(false);
     };
@@ -190,10 +192,10 @@ export function Seletor<T extends string | number>({
     setAberto(true);
   };
 
-  const escolher = (opcao: Opcao<T>) => {
+  const escolher = (opcao?: Opcao<T>) => {
     setAberto(false);
     botao.current?.focus();
-    if (opcao.valor !== valor) aoEscolher(opcao.valor);
+    if (opcao && opcao.valor !== valor) aoEscolher(opcao.valor);
   };
 
   const aoTeclar = (e: React.KeyboardEvent) => {
@@ -260,7 +262,7 @@ export function Seletor<T extends string | number>({
         </svg>
       </button>
       {aberto && (
-        <ul className="seletor-lista" id={`${id}-lista`} role="listbox" {...nome}>
+        <ul ref={lista} className="seletor-lista" id={`${id}-lista`} role="listbox" {...nome}>
           {opcoes.map((o, i) => (
             <li
               key={String(o.valor)}
