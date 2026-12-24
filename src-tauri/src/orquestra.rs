@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::atalho::{EscolhaAMao, Momento, Validade};
 use crate::configuracoes::{Limiares, OverlayMode, Settings};
 use crate::janelas;
 use crate::modelo::{descrever_autonomia, EstadoDoControle, Via};
@@ -138,7 +139,7 @@ impl Orquestrador {
         principal: &EstadoDoControle,
         todos: &[EstadoDoControle],
         cfg: &Settings,
-        mao: Option<bool>,
+        mao: Option<EscolhaAMao>,
         solta: bool,
         tela_cheia: bool,
         previa: bool,
@@ -157,11 +158,14 @@ impl Orquestrador {
         app: &AppHandle,
         estado: &EstadoDoControle,
         cfg: &Settings,
-        mao: Option<bool>,
+        mao: Option<EscolhaAMao>,
         solta: bool,
         tela_cheia: bool,
         previa: bool,
     ) {
+        if crate::saindo(app) {
+            return;
+        }
         let Some(janela) = app.get_webview_window(janelas::SOBREPOSICAO) else { return };
 
         if solta {
@@ -170,6 +174,11 @@ impl Orquestrador {
                 let _ = app.emit("kontro://pilula-apareceu", ());
             }
             return;
+        }
+
+        let jogo = tela_cheia.then(tela::programa_em_tela_cheia).flatten();
+        if let (Some(processo), Some(c)) = (jogo, app.try_state::<Arc<crate::Compartilhado>>()) {
+            *c.partida.lock().unwrap() = Some(processo);
         }
 
         let ligada = cfg.overlay_mode != OverlayMode::Desligada;
@@ -186,9 +195,13 @@ impl Orquestrador {
             && !estado.leitura_antiga
             && estado.preenchimento.map(|p| p <= cfg.critical_threshold).unwrap_or(false);
 
+        let automatico = ligada && tem_leitura && (momento_de_jogo || critico);
+        let mao =
+            mao.and_then(|e| escolha_que_vale(app, e, jogo, !ligada, tem_leitura, automatico));
+
         let mostrar = match mao {
-            Some(escolha) => escolha,
-            None => ligada && (ajustando || (tem_leitura && (momento_de_jogo || critico))),
+            Some(escolha) => escolha.mostrar,
+            None => automatico || (ligada && ajustando),
         };
 
         if mostrar {
@@ -233,6 +246,9 @@ impl Orquestrador {
     }
 
     fn mostrar_o_proximo(&mut self, app: &AppHandle, todos: &[EstadoDoControle], cfg: &Settings) {
+        if crate::saindo(app) {
+            return;
+        }
         if !cfg.connect_toast_enabled {
             self.fila.clear();
             return;
@@ -324,6 +340,31 @@ fn proximo_da_fila(
         None => 0,
     };
     fila.remove(posicao)
+}
+
+fn escolha_que_vale(
+    app: &AppHandle,
+    escolha: EscolhaAMao,
+    jogo: Option<u32>,
+    modo_desligada: bool,
+    ligado: bool,
+    automatico: bool,
+) -> Option<EscolhaAMao> {
+    let partida_viva = escolha.partida.is_some_and(tela::processo_vivo);
+    let momento = Momento { modo_desligada, ligado, jogo, partida_viva, automatico };
+    let (guardar, vale) = match escolha.conferir(&momento) {
+        Validade::Vale(atual) => (Some(atual), Some(atual)),
+        Validade::Suspensa => (Some(escolha), None),
+        Validade::Acabou => (None, None),
+    };
+
+    if let Some(compartilhado) = app.try_state::<Arc<crate::Compartilhado>>() {
+        let mut guardada = compartilhado.sobreposicao_a_mao.lock().unwrap();
+        if *guardada == Some(escolha) {
+            *guardada = guardar;
+        }
+    }
+    vale
 }
 
 #[derive(Serialize, Clone)]

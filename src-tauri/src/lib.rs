@@ -25,6 +25,8 @@ mod tela;
 mod tempo;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -42,7 +44,8 @@ pub struct Compartilhado {
     serie: Mutex<Vec<Amostra>>,
     sessoes: Mutex<Vec<Sessao>>,
     saude: Mutex<Option<historico::Saude>>,
-    sobreposicao_a_mao: Mutex<Option<bool>>,
+    sobreposicao_a_mao: Mutex<Option<atalho::EscolhaAMao>>,
+    partida: Mutex<Option<u32>>,
     sobreposicao_solta: Mutex<bool>,
     atalhos_recusados: Mutex<Vec<atalho::Recusa>>,
     config: Mutex<Settings>,
@@ -53,11 +56,13 @@ pub struct Compartilhado {
     coberta_por: Mutex<Option<String>>,
     abrir_ao_carregar: Mutex<Vec<String>>,
     geometria_da_principal: Mutex<Option<janelas::Geometria>>,
+    maximizar_ao_mostrar: AtomicBool,
     painel_escondido_em: Mutex<Option<Instant>>,
     previa_da_pilula: Mutex<bool>,
     veio_de: Mutex<Option<String>>,
     icone_do_painel: Mutex<Option<(f64, f64)>>,
     altura_do_painel: Mutex<f64>,
+    saida: Saida,
 }
 
 pub(crate) enum Pedido {
@@ -65,7 +70,9 @@ pub(crate) enum Pedido {
     LerAgora,
     Renomear { chave: String, nome: String },
     Esquecer { chave: String },
+    Salvar(mpsc::Sender<()>),
     Encerrar(mpsc::Sender<()>),
+    AnteciparChecagem,
     VersaoConsultada { deu_certo: bool },
 }
 
@@ -120,6 +127,8 @@ pub fn executar() {
 
     config.start_with_windows = inicio_automatico::ligado();
 
+    let geometria = janelas::Geometria::carregar();
+
     let compartilhado = Arc::new(Compartilhado {
         estado: Mutex::new(modelo::EstadoDoControle::montar(modelo::Bruto {
             leitura_antiga: true,
@@ -132,6 +141,7 @@ pub fn executar() {
         sessoes: Mutex::new(Vec::new()),
         saude: Mutex::new(None),
         sobreposicao_a_mao: Mutex::new(None),
+        partida: Mutex::new(None),
         sobreposicao_solta: Mutex::new(false),
         atalhos_recusados: Mutex::new(Vec::new()),
         todos: Mutex::new(Vec::new()),
@@ -142,17 +152,20 @@ pub fn executar() {
         pilula: OnceLock::new(),
         coberta_por: Mutex::new(None),
         abrir_ao_carregar: Mutex::new(Vec::new()),
-        geometria_da_principal: Mutex::new(janelas::Geometria::carregar()),
+        geometria_da_principal: Mutex::new(geometria),
+        maximizar_ao_mostrar: AtomicBool::new(geometria.is_some_and(|g| g.maximizada)),
         painel_escondido_em: Mutex::new(None),
         previa_da_pilula: Mutex::new(false),
         veio_de: Mutex::new(None),
         icone_do_painel: Mutex::new(None),
         altura_do_painel: Mutex::new(ALTURA_INICIAL_DO_PAINEL),
+        saida: Saida::default(),
     });
 
     let (envio, recebimento) = mpsc::channel::<Pedido>();
     let ao_encerrar = envio.clone();
     let envio_do_ciclo = envio.clone();
+    let ao_sair = compartilhado.clone();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -226,10 +239,9 @@ pub fn executar() {
             }
 
             let pedido_explicito = std::env::args().any(|a| a == "--show");
-            let marca = consumir_marca_de_atualizacao();
-            let voltou_de_atualizacao = marca.is_some();
-            *compartilhado.veio_de.lock().unwrap() =
-                marca.filter(|v| v.trim() != env!("CARGO_PKG_VERSION"));
+            let veio_de = versao_de_origem(consumir_marca_de_atualizacao());
+            let voltou_de_atualizacao = veio_de.is_some();
+            *compartilhado.veio_de.lock().unwrap() = veio_de;
 
             if std::env::args().any(|a| a == "--painel") {
                 compartilhado.abrir_ao_carregar.lock().unwrap().push(janelas::PAINEL.to_string());
@@ -247,6 +259,11 @@ pub fn executar() {
                     .push(janelas::PRINCIPAL.to_string());
             }
             abrir_mesmo_sem_aviso(&handle, compartilhado.clone());
+
+            let guardada = atualizacao::versao_encontrada();
+            if atualizacao::falta_instalar(guardada.as_deref(), env!("CARGO_PKG_VERSION")) {
+                let _ = envio_do_ciclo.send(Pedido::AnteciparChecagem);
+            }
 
             primeiro_plano::vigiar(envio_do_ciclo.clone());
             iniciar_ciclo(handle, compartilhado.clone(), recebimento, envio_do_ciclo.clone());
@@ -286,7 +303,9 @@ pub fn executar() {
                 tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
                     let Some(c) = app.try_state::<Arc<Compartilhado>>() else { return };
                     let Some(janela) = app.get_webview_window(janelas::PRINCIPAL) else { return };
-                    if let Some(geometria) = janelas::Geometria::medir(&janela) {
+                    let anterior = *c.geometria_da_principal.lock().unwrap();
+                    if let Some(mut geometria) = janelas::Geometria::medir(&janela, anterior) {
+                        geometria.maximizada |= c.maximizar_ao_mostrar.load(Ordering::Relaxed);
                         *c.geometria_da_principal.lock().unwrap() = Some(geometria);
                     }
                 }
@@ -313,16 +332,101 @@ pub fn executar() {
         .build(tauri::generate_context!())
         .expect("não foi possível iniciar o Kontro");
 
-    app.run(move |app, evento| {
-        if !matches!(evento, tauri::RunEvent::Exit) {
-            return;
+    app.run(move |app, evento| match evento {
+        tauri::RunEvent::ExitRequested { code, api, .. } => match ao_sair.saida.pedir() {
+            PassoDaSaida::Sair => {}
+            PassoDaSaida::Esperar => api.prevent_exit(),
+            PassoDaSaida::Gravar => {
+                api.prevent_exit();
+                guardar_geometria(app);
+                sumir_da_vista(app);
+                let (app, envio, c) = (app.clone(), ao_encerrar.clone(), ao_sair.clone());
+                std::thread::spawn(move || {
+                    pedir_ao_ciclo(&envio, Pedido::Encerrar, ESPERA_PELO_CICLO);
+                    c.saida.concluir();
+                    app.exit(code.unwrap_or(0));
+                });
+            }
+        },
+        tauri::RunEvent::Exit if !ao_sair.saida.concluida() => {
+            ao_sair.saida.pedir();
+            guardar_geometria(app);
+            pedir_ao_ciclo(&ao_encerrar, Pedido::Encerrar, ESPERA_AO_DESLIGAR_O_WINDOWS);
         }
-        guardar_geometria(app);
-        let (feito, esperar) = mpsc::channel();
-        if ao_encerrar.send(Pedido::Encerrar(feito)).is_ok() {
-            let _ = esperar.recv_timeout(Duration::from_secs(3));
-        }
+        _ => {}
     });
+}
+
+const ESPERA_PELO_CICLO: Duration = Duration::from_secs(15);
+
+const ESPERA_AO_DESLIGAR_O_WINDOWS: Duration = Duration::from_secs(3);
+
+#[derive(Debug, PartialEq, Eq)]
+enum PassoDaSaida {
+    Gravar,
+    Esperar,
+    Sair,
+}
+
+#[derive(Default)]
+struct Saida {
+    pedida: AtomicBool,
+    gravada: AtomicBool,
+}
+
+impl Saida {
+    fn pedir(&self) -> PassoDaSaida {
+        if self.concluida() {
+            PassoDaSaida::Sair
+        } else if self.pedida.swap(true, Ordering::SeqCst) {
+            PassoDaSaida::Esperar
+        } else {
+            PassoDaSaida::Gravar
+        }
+    }
+
+    fn comecou(&self) -> bool {
+        self.pedida.load(Ordering::SeqCst)
+    }
+
+    fn concluir(&self) {
+        self.gravada.store(true, Ordering::SeqCst);
+    }
+
+    fn concluida(&self) -> bool {
+        self.gravada.load(Ordering::SeqCst)
+    }
+}
+
+pub(crate) fn saindo(app: &AppHandle) -> bool {
+    app.try_state::<Arc<Compartilhado>>().is_some_and(|c| c.saida.comecou())
+}
+
+fn pedir_ao_ciclo(
+    envio: &mpsc::Sender<Pedido>,
+    pedido: fn(mpsc::Sender<()>) -> Pedido,
+    espera: Duration,
+) -> bool {
+    let (feito, esperar) = mpsc::channel();
+    envio.send(pedido(feito)).is_ok() && esperar.recv_timeout(espera).is_ok()
+}
+
+pub(crate) fn gravar_tudo(app: &AppHandle) {
+    guardar_geometria(app);
+    if let Some(envio) = app.try_state::<mpsc::Sender<Pedido>>() {
+        pedir_ao_ciclo(&envio, Pedido::Salvar, ESPERA_PELO_CICLO);
+    }
+}
+
+fn sumir_da_vista(app: &AppHandle) {
+    for rotulo in [janelas::PRINCIPAL, janelas::PAINEL, janelas::SOBREPOSICAO, janelas::AVISO] {
+        if let Some(janela) = app.get_webview_window(rotulo) {
+            let _ = janela.hide();
+        }
+    }
+    if let Some(bandeja) = app.tray_by_id("kontro") {
+        let _ = bandeja.set_visible(false);
+    }
 }
 
 fn iniciar_ciclo(
@@ -438,6 +542,13 @@ fn iniciar_ciclo(
                         conferir_topo_em
                             .get_or_insert_with(|| Instant::now() + ESPERA_APOS_TROCAR_O_FOCO);
                     }
+                    Ok(Pedido::Salvar(feito)) => {
+                        monitor.salvar();
+                        let _ = feito.send(());
+                    }
+                    Ok(Pedido::AnteciparChecagem) => {
+                        proxima_checagem = daqui_a(atualizacao::CARENCIA_DA_SUBIDA_MS);
+                    }
                     Ok(Pedido::Encerrar(feito)) => {
                         monitor.salvar();
                         let _ = feito.send(());
@@ -532,16 +643,17 @@ fn avisar_que_fica_na_bandeja(app: &AppHandle) {
         atual.clone()
     };
     let _ = app.emit("kontro://config", &cfg);
-    avisos::mostrar(
+    avisos::mostrar_com_destino(
         app,
         "O Kontro continua na bandeja",
         "Clique no ícone para ver a bateria.",
         avisos::imagem_do_app(),
+        None,
     );
 }
 
 #[tauri::command]
-fn mostrar_snap_layouts() {
+fn mostrar_snap_layouts(app: AppHandle) {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
         VK_LWIN,
@@ -558,6 +670,11 @@ fn mostrar_snap_layouts() {
         },
     };
     let z = VIRTUAL_KEY(u16::from(b'Z'));
+    let principal = app.get_webview_window(janelas::PRINCIPAL).and_then(|j| janelas::hwnd_de(&j));
+    if !sistema::tem_material() || !principal.is_some_and(tela::em_primeiro_plano) {
+        return;
+    }
+
     let sequencia = [tecla(VK_LWIN, false), tecla(z, false), tecla(z, true), tecla(VK_LWIN, true)];
     unsafe {
         SendInput(&sequencia, std::mem::size_of::<INPUT>() as i32);
@@ -579,10 +696,16 @@ fn trazer_principal(app: &AppHandle) {
     let Some(janela) = app.get_webview_window(janelas::PRINCIPAL) else { return };
     let _ = janela.unminimize();
     let _ = janela.show();
+    let maximizar = app
+        .try_state::<Arc<Compartilhado>>()
+        .is_some_and(|c| c.maximizar_ao_mostrar.swap(false, Ordering::Relaxed));
+    if maximizar {
+        let _ = janela.maximize();
+    }
     let _ = janela.set_focus();
 }
 
-fn abrir_aba_principal(app: &AppHandle, aba: Option<&str>) {
+pub(crate) fn abrir_aba_principal(app: &AppHandle, aba: Option<&str>) {
     trazer_principal(app);
     if let Some(aba) = aba {
         let _ = app.emit_to(janelas::PRINCIPAL, "kontro://abrir-aba", aba);
@@ -733,6 +856,9 @@ fn atualizar_bandeja(
     ultimo: &mut String,
     ultima_dica: &mut String,
 ) {
+    if saindo(app) {
+        return;
+    }
     let Some(bandeja) = app.tray_by_id("kontro") else { return };
 
     let dica = bandeja::dica(estado, limiares);
@@ -743,7 +869,7 @@ fn atualizar_bandeja(
 
     marcar_pilula_no_menu(app);
     if let Some(menus) = app.try_state::<MenusDaBandeja>() {
-        let linha = format!("{} · {}", estado.nome, modelo::resumo_do_estado(estado, limiares));
+        let linha = bandeja::linha_do_menu(estado, limiares);
         if menus.estado.text().ok().as_deref() != Some(linha.as_str()) {
             let _ = menus.estado.set_text(linha);
         }
@@ -768,6 +894,7 @@ fn atualizar_bandeja(
 fn avisar_versao_nova(app: &AppHandle, beta: bool, envio: mpsc::Sender<Pedido>) {
     let app = app.clone();
     std::thread::spawn(move || {
+        let ja_avisada = atualizacao::versao_encontrada();
         let consulta = atualizacao::procurar_bloqueando(&app, beta);
         let deu_certo = !matches!(consulta, atualizacao::Consulta::Falhou(_));
         let _ = envio.send(Pedido::VersaoConsultada { deu_certo });
@@ -788,16 +915,21 @@ fn avisar_versao_nova(app: &AppHandle, beta: bool, envio: mpsc::Sender<Pedido>) 
         } else {
             format!("Kontro {} disponível", novidade.versao)
         };
-        avisos::mostrar(
+        let repetida = ja_avisada.as_deref() == Some(novidade.versao.as_str());
+        let compartilhado = app.state::<Arc<Compartilhado>>();
+        *compartilhado.novidade.lock().unwrap() = Some(novidade);
+        emitir_novidade(&app);
+        if repetida {
+            return;
+        }
+
+        avisos::mostrar_com_destino(
             &app,
             &titulo,
             "Abra as configurações do Kontro para instalar.",
             avisos::imagem_do_app(),
+            Some("config"),
         );
-
-        let compartilhado = app.state::<Arc<Compartilhado>>();
-        *compartilhado.novidade.lock().unwrap() = Some(novidade);
-        emitir_novidade(&app);
     });
 }
 
@@ -897,22 +1029,23 @@ fn salvar_configuracoes(
         }
     }
 
+    let anterior = compartilhado.config.lock().unwrap().clone();
+    let mut recusas = atalho::devolver_as_invalidas(&mut novas, &anterior);
     novas.ajustar();
 
-    {
-        let anterior = compartilhado.config.lock().unwrap().clone();
-        let recusas = atalho::aplicar_sem_perder_o_anterior(&app, &mut novas, &anterior);
-        let _ = app.emit("kontro://atalhos", &recusas);
-        *compartilhado.atalhos_recusados.lock().unwrap() = recusas;
+    for recusa in atalho::aplicar_sem_perder_o_anterior(&app, &mut novas, &anterior) {
+        if !recusas.iter().any(|r| r.atalho == recusa.atalho) {
+            recusas.push(recusa);
+        }
     }
+    *compartilhado.atalhos_recusados.lock().unwrap() = recusas.clone();
+    let _ = app.emit("kontro://atalhos", &recusas);
 
     novas.salvar();
+    *compartilhado.config.lock().unwrap() = novas.clone();
 
-    {
-        let anterior = compartilhado.config.lock().unwrap().theme;
-        if novas.theme != anterior {
-            janelas::vestir_material(&app, &novas);
-        }
+    if novas.theme != anterior.theme {
+        janelas::vestir_material(&app, &novas);
     }
 
     if !*compartilhado.sobreposicao_solta.lock().unwrap() {
@@ -921,7 +1054,6 @@ fn salvar_configuracoes(
 
     let _ = app.emit("kontro://config", &novas);
 
-    *compartilhado.config.lock().unwrap() = novas.clone();
     Salvo { config: novas, recusadas }
 }
 
@@ -1026,9 +1158,16 @@ fn consumir_marca_de_atualizacao() -> Option<String> {
     Some(versao)
 }
 
+fn versao_de_origem(marca: Option<String>) -> Option<String> {
+    marca.map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && v != env!("CARGO_PKG_VERSION"))
+}
+
 pub(crate) fn marcar_atualizacao() {
-    caminhos::garantir_dir();
-    let _ = std::fs::write(caminhos::arquivo("atualizando"), env!("CARGO_PKG_VERSION"));
+    let _ = caminhos::gravar("atualizando", env!("CARGO_PKG_VERSION"));
+}
+
+pub(crate) fn desmarcar_atualizacao() {
+    let _ = std::fs::remove_file(caminhos::arquivo("atualizando"));
 }
 
 #[tauri::command]
@@ -1045,22 +1184,22 @@ fn icone_do_jogo(compartilhado: tauri::State<Arc<Compartilhado>>, nome: String) 
         .find(|j| j.nome == nome)
         .map(|j| j.caminho.clone());
 
-    let uri = caminho
-        .map(std::path::PathBuf::from)
-        .filter(|c| c.exists())
-        .and_then(|c| icone_do_jogo::como_uri(&c));
+    let uri =
+        caminho.map(PathBuf::from).filter(|c| c.exists()).and_then(|c| icone_do_jogo::como_uri(&c));
 
     compartilhado.icones.lock().unwrap().insert(nome, uri.clone());
     uri
 }
 
 #[tauri::command]
-fn salvar_cartao(png: String) -> Result<String, String> {
+fn salvar_cartao(app: AppHandle, png: String) -> Result<String, String> {
     let bytes = de_base64(&png).ok_or("a imagem veio ilegível")?;
 
-    let pasta = std::env::var("USERPROFILE")
-        .map(|casa| std::path::PathBuf::from(casa).join("Downloads"))
-        .map_err(|_| "não achei a pasta Downloads")?;
+    let pasta = pasta_de_downloads(
+        app.path().download_dir().ok(),
+        std::env::var_os("USERPROFILE").map(PathBuf::from),
+    )
+    .ok_or("não achei a pasta Downloads")?;
     std::fs::create_dir_all(&pasta).map_err(|_| "não deu para gravar em Downloads")?;
 
     let destino = pasta.join(format!("kontro-{}.png", tempo::agora()));
@@ -1069,6 +1208,10 @@ fn salvar_cartao(png: String) -> Result<String, String> {
     let _ = std::process::Command::new("explorer").arg("/select,").arg(&destino).spawn();
 
     Ok(destino.to_string_lossy().to_string())
+}
+
+fn pasta_de_downloads(do_windows: Option<PathBuf>, casa: Option<PathBuf>) -> Option<PathBuf> {
+    do_windows.or_else(|| casa.map(|c| c.join("Downloads")))
 }
 
 fn de_base64(texto: &str) -> Option<Vec<u8>> {
@@ -1177,6 +1320,7 @@ async fn instalar_atualizacao(
     app: AppHandle,
     compartilhado: tauri::State<'_, Arc<Compartilhado>>,
 ) -> Result<bool, String> {
+    let _vez = atualizacao::vez_de_instalar().ok_or("a atualização já está em andamento")?;
     let beta = compartilhado.config.lock().unwrap().beta_updates;
 
     match atualizacao::procurar(&app, beta).await {
@@ -1196,28 +1340,34 @@ async fn instalar_atualizacao(
 }
 
 #[tauri::command]
-fn salvar_diagnostico(compartilhado: tauri::State<Arc<Compartilhado>>) -> Result<String, String> {
+async fn salvar_diagnostico(
+    compartilhado: tauri::State<'_, Arc<Compartilhado>>,
+) -> Result<String, String> {
     let destino = caminhos::arquivo("diagnostico.txt");
     let estados = compartilhado.todos.lock().unwrap().clone();
     let principal = compartilhado.estado.lock().unwrap().chave.clone();
     let sessoes = compartilhado.sessoes.lock().unwrap().clone();
     let pilula = compartilhado.pilula.get().copied();
 
-    caminhos::garantir_dir();
-    diagnostico::escrever(
-        &destino.to_string_lossy(),
-        Some(diagnostico::AoVivo {
-            principal: &principal,
-            estados: &estados,
-            sessoes: &sessoes,
-            pilula,
-        }),
-    )
-    .map_err(|e| e.to_string())?;
+    let coleta = move || {
+        dispositivo::iniciar_apartamento();
+        caminhos::garantir_dir();
+        diagnostico::escrever(
+            &destino.to_string_lossy(),
+            Some(diagnostico::AoVivo {
+                principal: &principal,
+                estados: &estados,
+                sessoes: &sessoes,
+                pilula,
+            }),
+        )
+        .map_err(|e| e.to_string())?;
 
-    let _ = std::process::Command::new("explorer").arg("/select,").arg(&destino).spawn();
+        let _ = std::process::Command::new("explorer").arg("/select,").arg(&destino).spawn();
 
-    Ok(destino.to_string_lossy().to_string())
+        Ok(destino.to_string_lossy().to_string())
+    };
+    tauri::async_runtime::spawn_blocking(coleta).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1309,6 +1459,52 @@ fn esconder_janela(app: AppHandle, rotulo: String) {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn a_marca_da_propria_versao_nao_conta_como_atualizacao() {
+        assert_eq!(versao_de_origem(None), None);
+        assert_eq!(versao_de_origem(Some(format!("{}\n", env!("CARGO_PKG_VERSION")))), None);
+        assert_eq!(versao_de_origem(Some("0.0.1\n".into())), Some("0.0.1".into()));
+    }
+
+    #[test]
+    fn a_saida_segura_o_primeiro_pedido_e_libera_depois_de_gravar() {
+        let saida = Saida::default();
+        assert!(!saida.comecou());
+        assert_eq!(saida.pedir(), PassoDaSaida::Gravar);
+        assert!(saida.comecou());
+        assert_eq!(saida.pedir(), PassoDaSaida::Esperar);
+        assert!(!saida.concluida());
+        saida.concluir();
+        assert_eq!(saida.pedir(), PassoDaSaida::Sair);
+    }
+
+    #[test]
+    fn quem_pede_ao_ciclo_espera_a_gravacao_terminar() {
+        let (envio, pedidos) = mpsc::channel::<Pedido>();
+        let gravou = Arc::new(AtomicBool::new(false));
+        let marca = gravou.clone();
+        let ciclo = std::thread::spawn(move || {
+            if let Ok(Pedido::Encerrar(feito)) = pedidos.recv() {
+                std::thread::sleep(Duration::from_millis(50));
+                marca.store(true, Ordering::SeqCst);
+                let _ = feito.send(());
+            }
+        });
+        assert!(pedir_ao_ciclo(&envio, Pedido::Encerrar, Duration::from_secs(5)));
+        assert!(gravou.load(Ordering::SeqCst));
+        let _ = ciclo.join();
+        assert!(!pedir_ao_ciclo(&envio, Pedido::Encerrar, Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn a_pasta_downloads_e_a_que_o_windows_informa() {
+        let movida = PathBuf::from(r"D:\Downloads");
+        let casa = PathBuf::from(r"C:\Users\ana");
+        assert_eq!(pasta_de_downloads(Some(movida.clone()), Some(casa.clone())), Some(movida));
+        assert_eq!(pasta_de_downloads(None, Some(casa.clone())), Some(casa.join("Downloads")));
+        assert_eq!(pasta_de_downloads(None, None), None);
+    }
 
     #[test]
     fn o_base64_que_o_front_manda_volta_a_ser_bytes() {

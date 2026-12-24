@@ -85,6 +85,11 @@ pub fn dica(estado: &EstadoDoControle, limiares: Limiares) -> String {
     format!("Kontro · {}\n{}", estado.nome, crate::modelo::resumo_do_estado(estado, limiares))
 }
 
+pub fn linha_do_menu(estado: &EstadoDoControle, limiares: Limiares) -> String {
+    format!("{} · {}", estado.nome, crate::modelo::resumo_do_estado(estado, limiares))
+        .replace('&', "&&")
+}
+
 pub(crate) fn estado_demo(preenchimento: Option<i32>, modo: Via) -> EstadoDoControle {
     EstadoDoControle::montar(crate::modelo::Bruto {
         via: modo,
@@ -246,6 +251,15 @@ pub fn tamanho_do_icone() -> u32 {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn o_e_comercial_do_nome_aparece_no_menu() {
+        let mut estado = estado_demo(Some(50), Via::Bluetooth);
+        estado.nome = "Ana & Bia".into();
+        let linha = linha_do_menu(&estado, Limiares::PADRAO);
+        assert!(linha.starts_with("Ana && Bia · "), "{linha}");
+        assert_eq!(linha.matches('&').count(), 2);
+    }
 
     #[test]
     fn a_dica_cabe_no_limite_da_bandeja() {
