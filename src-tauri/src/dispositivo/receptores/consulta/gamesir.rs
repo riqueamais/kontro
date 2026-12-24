@@ -12,7 +12,24 @@ const GAMESIR: u16 = 0x3537;
 const NOVA_2_NO_CABO: u16 = 0x100f;
 const CYCLONE_2_NO_CABO: [u16; 2] = [0x101d, 0x1053];
 const RECEPTOR_SEM_CONTROLE: u16 = 0x0575;
-const G7_PRO_NO_RECEPTOR: u16 = 0x6701;
+const G7_PRO_EM_MODO_PC: u16 = 0x6701;
+const G7_PRO_NO_RECEPTOR: [u16; 15] = [
+    0x10b9,
+    0x10ce,
+    0x10c6,
+    0x10fe,
+    0x10c8,
+    0x10ca,
+    0x10cc,
+    0x1033,
+    0x1035,
+    0x1037,
+    0x0914,
+    0x092a,
+    0x0928,
+    0x10fc,
+    G7_PRO_EM_MODO_PC,
+];
 
 pub static NOVA_2: Modelo = Modelo {
     nome: "GameSir Nova 2",
@@ -79,7 +96,7 @@ pub static G7_PRO: Modelo = Modelo {
         0x10fb,
         0x10fc,
         0x10b8,
-        G7_PRO_NO_RECEPTOR,
+        G7_PRO_EM_MODO_PC,
     ],
     pagina: 0xfff0,
     uso: None,
@@ -122,8 +139,9 @@ fn com_o_cyclone_2(sessao: &mut Sessao, pid: u16) -> Conversa {
 }
 
 fn com_o_g7_pro(sessao: &mut Sessao, pid: u16) -> Conversa {
-    let interpretar = |bytes: &[u8]| do_estado(bytes, |b| b & 1 == 1, false);
-    if pid == G7_PRO_NO_RECEPTOR {
+    let no_cabo = !G7_PRO_NO_RECEPTOR.contains(&pid);
+    let interpretar = |bytes: &[u8]| do_estado(bytes, |b| b & 1 == 1, no_cabo);
+    if pid == G7_PRO_EM_MODO_PC {
         let primeira = trocar(sessao, um_so(&[GAMESIR_ESTADO_DO_G7_PRO]), interpretar);
         if primeira.encerra() {
             return primeira;
@@ -307,6 +325,24 @@ mod testes {
         let mut canal = CanalDeMentira::que_responde(estado(0, 80));
         let lida = com_canal(&CYCLONE_2, 0x101d, &mut canal).exame.resultado;
         assert_eq!(lida, Ok(Carga::exata(80, Energia::Indefinida)));
+    }
+
+    #[test]
+    fn so_o_g7_pro_num_id_de_receptor_e_dado_como_sem_fio_ou_desligado() {
+        let com = |pid, bytes| {
+            let mut canal = CanalDeMentira::que_responde(bytes);
+            com_canal(&G7_PRO, pid, &mut canal).exame.resultado
+        };
+        for pid in [0x10b7, 0x10c5, 0x1036, 0x0913, 0x10fb, 0x10b8] {
+            assert_eq!(com(pid, estado(0, 96)), Ok(Carga::exata(96, Energia::Indefinida)));
+            assert_eq!(com(pid, estado(1, 96)), Ok(Carga::exata(96, Energia::Carregando)));
+            assert_eq!(com(pid, vazio()), Err(Motivo::OutroFormato), "{pid:04x}");
+        }
+        for pid in G7_PRO_NO_RECEPTOR {
+            assert!(G7_PRO.pids.contains(&pid), "{pid:04x}");
+            assert_eq!(com(pid, estado(0, 96)), Ok(Carga::exata(96, Energia::NaBateria)));
+            assert_eq!(com(pid, vazio()), Err(Motivo::ControleDesligado), "{pid:04x}");
+        }
     }
 
     #[test]
