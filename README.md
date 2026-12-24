@@ -28,8 +28,8 @@ invisíveis para o app mesmo tendo bateria e estando pareados.
 
 Por receptor ou por cabo não há GATT. Alguns modelos, porém, mandam a carga no mesmo
 relatório que leva os botões, e o Kontro **só escuta** esse relatório, de 20 em 20 segundos.
-Nenhum comando é enviado ao controle nem ao receptor: pedir a carga trocaria o modo de
-alguns deles e atrapalharia o jogo.
+A estes nenhum comando é enviado: pedir a carga trocaria o modo de alguns deles e
+atrapalharia o jogo.
 
 | Família | O que o Kontro lê |
 |---|---|
@@ -46,16 +46,48 @@ o modo completo. Quando isso já aconteceu, o Kontro lê; ele nunca liga esse mo
 
 O que ele **não** lê:
 
-- 8BitDo em modo X: nesse modo o controle se apresenta como um de Xbox e não envia a
-  carga. O modo D envia em alguns modelos, mas alguns jogos podem não reconhecer o controle
-- 8BitDo Ultimate 2C, que não informa a carga em modo nenhum
-- Flydigi, NVIDIA Shield e Steam Controller, que só respondem a um comando
+- 8BitDo em modo X, fora o Ultimate 2 no receptor: nesse modo o controle se apresenta como um
+  de Xbox e não envia a carga. O modo D envia em alguns modelos, mas alguns jogos podem não
+  reconhecer o controle
+- 8BitDo Ultimate 2C, que não informa a carga em modo nenhum, e GameSir Nova Lite, que não
+  respondeu a quem testou em outro projeto
+- NVIDIA Shield, Steam Controller e os Flydigi mais antigos, que só respondem a um comando que
+  o Kontro não envia
 - Receptores de outras marcas que não publicam a carga
 
-**Nada desta seção foi provado em um aparelho real.** Os formatos vêm do código do
-[SDL](https://github.com/libsdl-org/SDL) e os testes usam relatórios montados a partir
-dele. O `--diagnose` mostra, por controle, o fabricante e o modelo, o leitor escolhido, o
-tamanho e o id do último relatório e o motivo quando não houve leitura.
+### Sem Bluetooth: a quem o Kontro pergunta
+
+Outros modelos só informam a carga a quem pede. A eles o Kontro manda um **pedido de leitura**
+pelo canal que o programa do fabricante usa, uma vez por minuto, e espera a resposta por alguns
+segundos sem parar o resto do app. Se ninguém responde, ele pergunta cada vez menos, até de 5 em
+5 minutos.
+
+A lista de pedidos é fechada no código: nenhum troca o modo, liga a vibração, grava ajuste ou
+toma o controle do programa do fabricante. Se esse programa estiver usando o canal e o pedido
+não passar, o Kontro desiste e tenta mais tarde.
+
+| Família | O que o Kontro lê | Alguém já viu funcionar? |
+|---|---|---|
+| GameSir Nova 2, no receptor | Porcentagem. Carregando, só avisa que está carregando | Sim, no [GamesirBatteryTray](https://github.com/WWWyyy452/GamesirBatteryTray) |
+| Flydigi Vader 4 Pro e 5 Pro, Apex 4 e 5 | Porcentagem **de 20 em 20** | O [Battery Hub](https://github.com/battery-hub/battery-hub) e o SDL leem assim |
+| Flydigi Apex 6 | Porcentagem de 10 em 10 | O Battery Hub e o SDL leem assim |
+| GameSir Nova 2 no cabo, Nova 2 Lite e Super Nova | Porcentagem. Carregando, só avisa que está carregando | Não |
+| GameSir Cyclone 2 e G7 Pro, incluindo o 8K | Porcentagem | Não |
+| 8BitDo Ultimate 2 em modo X, no receptor | Porcentagem | Sem relato de aparelho nas fontes |
+
+Num controle que informa de 20 em 20, o número pode estar até um degrau longe da carga real. O
+consumo dele só aparece depois de duas quedas na mesma sessão, e o tempo restante é mais
+grosseiro.
+
+Quando o receptor responde que não há controle ligado a ele, o app mostra o controle como
+desligado. Ligar de novo pode levar até um minuto para aparecer.
+
+**Nada das duas seções acima foi provado em um aparelho real com o Kontro.** Os formatos vêm
+do código do [SDL](https://github.com/libsdl-org/SDL), do Battery Hub e do GamesirBatteryTray, e
+os testes usam relatórios montados a partir deles. O `--diagnose` mostra, por controle, o
+fabricante e o modelo, quem leu ou o que foi pedido, o tamanho e o id do último relatório e o
+motivo quando não houve leitura. O endereço do receptor, que vem em algumas respostas, não é
+gravado.
 
 ## Como ele sabe se o controle está no cabo
 
@@ -82,8 +114,9 @@ controle com 77% de carga real, ela reportava 100%.
 
 Por isso, no cabo, o Kontro mostra a **última leitura conhecida, com a hora e a data** em
 vez de inventar um número. Mostrar nada é melhor que mostrar errado — e uma leitura de
-outro dia diz na tela que é de outro dia. Os modelos da tabela acima continuam informando a
-carga no cabo, e nesses o número aparece.
+outro dia diz na tela que é de outro dia. Os modelos das tabelas acima continuam informando a
+carga no cabo, e nesses o número aparece. A exceção são os GameSir que, carregando, não mandam
+número: neles também fica a última leitura.
 
 ## Instalação
 
@@ -260,3 +293,8 @@ MIT.
 Os formatos de relatório em `src-tauri/src/dispositivo/receptores/` foram escritos a partir
 dos drivers HIDAPI do [SDL](https://github.com/libsdl-org/SDL), de Sam Lantinga e
 colaboradores, distribuído sob a [licença zlib](https://github.com/libsdl-org/SDL/blob/main/LICENSE.txt).
+
+Os pedidos e as respostas em `receptores/consulta/` foram escritos do zero em Rust com o que
+documentam o [Battery Hub](https://github.com/battery-hub/battery-hub), dos colaboradores do
+Battery Hub, e o [GamesirBatteryTray](https://github.com/WWWyyy452/GamesirBatteryTray), de
+ww_w7, os dois sob a licença MIT, além do SDL.

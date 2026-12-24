@@ -489,6 +489,21 @@ como faixa escura. **Lição:** fundo opaco em janela com Mica se confere no app
 cópia antiga com HTTP 200. Medido na reexecução: 21 s depois do envio o endereço público ainda
 levava ao arquivo anterior. **Correção:** a espera vai a dez minutos e o log diz qual versão veio.
 
+## Resolvido na T141
+
+### 49. Bateria de GameSir e Flydigi pelo receptor
+
+**Causa:** os dois só respondem a um pedido de leitura, e a T135 só escutava. **Correção:** o app
+pergunta, com uma lista fechada de pedidos tirada de projetos MIT e do SDL. Ainda sem prova em
+aparelho com o Kontro.
+
+### 52. Controle que informa de 20 em 20 ganhava consumo inventado
+
+**Causa:** a média da semana contava o tempo de uma queda só e ignorava as sessões sem queda.
+Simulado com gasto de 10 por hora e 70 minutos por dia, dava 17. Um degrau que ia e voltava
+também contava como bateria trocada. **Correção:** nesses controles a conta vai da primeira à
+última queda, e sem duas quedas o app diz que está medindo.
+
 ## Em aberto
 
 ### 23. Limiar e aviso por controle
@@ -532,12 +547,6 @@ valores, no `tokens.css`. O módulo gerado já expõe os do Rust, e a `Marca` us
 o `tokens.css` continua com a cópia dele, porque é a camada CSS do sistema de design, e
 gerar token de tema a partir do gerador de ícones inverte a hierarquia. São cinco valores;
 se divergirem, aparece na tela.
-
-### 49. Bateria de GameSir e Flydigi pelo receptor
-
-Os dois só respondem a um pedido de leitura, e a T135 só escuta. Há projetos abertos que já
-fazem isso: [Battery Hub](https://github.com/battery-hub/battery-hub) e
-[GamesirBatteryTray](https://github.com/WWWyyy452/GamesirBatteryTray), os dois MIT.
 
 ### 50. Bluetooth fora da thread do ciclo
 
