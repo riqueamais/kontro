@@ -8,7 +8,7 @@ use crate::dispositivo::gatt::{self, AvisoGatt, VinculoGatt};
 use crate::dispositivo::vigia::{self, Vigia};
 use crate::dispositivo::xinput::{self, Alimentacao};
 use crate::dispositivo::{gaming, hid, pnp};
-use crate::historico::History;
+use crate::historico::{Amostra, History};
 use crate::jogo;
 use crate::modelo::{Bruto, EstadoDoControle, Leitura, Precisao, Via};
 use crate::tela::Tela;
@@ -111,16 +111,7 @@ impl Monitor {
         for salvo in conhecidos.itens() {
             let chave = salvo.como_controle().chave();
             if let Some(ultimo) = historico.ultimo(&chave) {
-                leituras.insert(
-                    chave,
-                    Registro {
-                        percentual: Some(ultimo.p),
-                        precisao: Precisao::Exata,
-                        em: Some(ultimo.t),
-                        via_desde: agora,
-                        ..Default::default()
-                    },
-                );
+                leituras.insert(chave, leitura_guardada(ultimo, agora));
             }
         }
 
@@ -690,6 +681,16 @@ impl Monitor {
     }
 }
 
+fn leitura_guardada(ultimo: Amostra, agora: i64) -> Registro {
+    Registro {
+        percentual: Some(ultimo.p),
+        precisao: Precisao::Exata,
+        em: Some(ultimo.t).filter(|t| *t <= agora),
+        via_desde: agora,
+        ..Default::default()
+    }
+}
+
 fn salto(ultimo_ciclo: Option<i64>, agora: i64) -> Salto {
     let Some(ultimo) = ultimo_ciclo else { return Salto::Nenhum };
     if agora - ultimo > PARADA_QUE_E_SUSPENSAO_MS {
@@ -981,6 +982,19 @@ mod testes {
         assert!(!ao_vivo(&lida_em(agora - 60_000), None, agora));
         assert!(!ao_vivo(&Registro { provisorio: true, ..lida_em(agora) }, None, agora));
         assert!(!ao_vivo(&Registro::default(), None, agora));
+    }
+
+    #[test]
+    fn leitura_com_hora_que_ainda_nao_chegou_nao_passa_por_atual() {
+        let agora = 10_000_000;
+        let guardada_em =
+            |t| leitura_guardada(Amostra { t, p: 40, via: Some(Via::SemFio), jogo: None }, agora);
+        assert!(ao_vivo(&guardada_em(agora - 1_000), None, agora));
+
+        let futura = guardada_em(agora + 3 * 3_600_000);
+        assert!(!ao_vivo(&futura, None, agora));
+        assert!(!ao_vivo(&futura, Some(agora), agora));
+        assert_eq!(futura.percentual, Some(40));
     }
 
     #[test]
