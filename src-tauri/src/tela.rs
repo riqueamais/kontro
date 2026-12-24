@@ -93,6 +93,44 @@ pub fn centro_da_janela_em_foco() -> Option<(f64, f64)> {
     }
 }
 
+pub fn programa_em_tela_cheia() -> Option<u32> {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    let janela = unsafe { GetForegroundWindow() };
+    if janela.is_invalid() || !Tela::atual().conta_como_jogo() {
+        return None;
+    }
+    if !cobre_o_monitor(&retangulo(janela)?, &monitor_de(janela)?) {
+        return None;
+    }
+    if crate::jogo::executavel_de(janela).is_some_and(|c| crate::jogo::ignorado(&c)) {
+        return None;
+    }
+
+    let mut processo = 0u32;
+    unsafe { GetWindowThreadProcessId(janela, Some(&mut processo)) };
+    (processo != 0).then_some(processo)
+}
+
+pub fn processo_vivo(processo: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    unsafe {
+        match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, processo) {
+            Ok(alca) => {
+                let mut codigo = 0u32;
+                let leu = GetExitCodeProcess(alca, &mut codigo).is_ok();
+                let _ = CloseHandle(alca);
+                !leu || codigo == STILL_ACTIVE.0 as u32
+            }
+            Err(erro) => erro.code() != ERROR_INVALID_PARAMETER.to_hresult(),
+        }
+    }
+}
+
 pub fn em_foco_cobre(monitor: &RECT) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
@@ -249,6 +287,17 @@ mod testes {
         assert!(cobre_o_monitor(&caixa(-8, -8, 1928, 1088), &monitor));
         assert!(!cobre_o_monitor(&caixa(0, 0, 1920, 1032), &monitor));
         assert!(!cobre_o_monitor(&caixa(1920, 0, 3840, 1080), &monitor));
+    }
+
+    #[test]
+    fn um_programa_fechado_deixa_de_estar_vivo() {
+        assert!(processo_vivo(std::process::id()));
+
+        let mut breve =
+            std::process::Command::new("cmd").args(["/c", "exit", "0"]).spawn().unwrap();
+        let processo = breve.id();
+        breve.wait().unwrap();
+        assert!(!processo_vivo(processo));
     }
 
     #[test]

@@ -7,7 +7,55 @@ use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
 
 use crate::configuracoes::Settings;
 use crate::janelas;
+use crate::modelo::Via;
+use crate::tela;
 use crate::Compartilhado;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EscolhaAMao {
+    pub mostrar: bool,
+    pub partida: Option<u32>,
+    pub com_controle: bool,
+}
+
+pub struct Momento {
+    pub modo_desligada: bool,
+    pub ligado: bool,
+    pub jogo: Option<u32>,
+    pub partida_viva: bool,
+    pub automatico: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Validade {
+    Vale(EscolhaAMao),
+    Suspensa,
+    Acabou,
+}
+
+impl EscolhaAMao {
+    pub fn conferir(self, momento: &Momento) -> Validade {
+        if momento.modo_desligada {
+            return Validade::Vale(self);
+        }
+
+        let partida_acabou = match self.partida {
+            Some(_) => !momento.partida_viva,
+            None => momento.jogo.is_some(),
+        };
+        let controle_saiu =
+            self.com_controle && !momento.ligado && (self.mostrar || self.partida.is_none());
+        let ja_e_o_automatico = self.mostrar && momento.automatico;
+        if partida_acabou || controle_saiu || ja_e_o_automatico {
+            return Validade::Acabou;
+        }
+
+        if momento.jogo.is_some() && momento.jogo != self.partida {
+            return Validade::Suspensa;
+        }
+        Validade::Vale(EscolhaAMao { com_controle: self.com_controle || momento.ligado, ..self })
+    }
+}
 
 enum Acao {
     MostrarOuEsconder,
@@ -169,7 +217,12 @@ pub(crate) fn alternar(app: &AppHandle) {
     let visivel = janela.is_visible().unwrap_or(false);
     let alvo = !visivel;
 
-    *compartilhado.sobreposicao_a_mao.lock().unwrap() = Some(alvo);
+    let em_andamento = *compartilhado.partida.lock().unwrap();
+    let partida = tela::programa_em_tela_cheia()
+        .or_else(|| em_andamento.filter(|processo| tela::processo_vivo(*processo)));
+    let com_controle = compartilhado.estado.lock().unwrap().via != Via::Desligado;
+    *compartilhado.sobreposicao_a_mao.lock().unwrap() =
+        Some(EscolhaAMao { mostrar: alvo, partida, com_controle });
 
     if alvo {
         janelas::mostrar_por_cima(&janela);
@@ -191,6 +244,99 @@ fn alternar_ajuste(app: &AppHandle) {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    const JOGO_A: u32 = 100;
+    const JOGO_B: u32 = 200;
+
+    fn escondida_no_jogo_a() -> EscolhaAMao {
+        EscolhaAMao { mostrar: false, partida: Some(JOGO_A), com_controle: true }
+    }
+
+    fn mostrada_na_area_de_trabalho() -> EscolhaAMao {
+        EscolhaAMao { mostrar: true, partida: None, com_controle: true }
+    }
+
+    fn na_area_de_trabalho() -> Momento {
+        Momento {
+            modo_desligada: false,
+            ligado: true,
+            jogo: None,
+            partida_viva: true,
+            automatico: false,
+        }
+    }
+
+    fn jogando(jogo: u32) -> Momento {
+        Momento { jogo: Some(jogo), automatico: true, ..na_area_de_trabalho() }
+    }
+
+    #[test]
+    fn sair_do_jogo_com_alt_tab_e_voltar_nao_traz_a_pilula_escondida() {
+        let escolha = escondida_no_jogo_a();
+        assert_eq!(escolha.conferir(&jogando(JOGO_A)), Validade::Vale(escolha));
+        assert_eq!(escolha.conferir(&na_area_de_trabalho()), Validade::Vale(escolha));
+        assert_eq!(escolha.conferir(&jogando(JOGO_A)), Validade::Vale(escolha));
+    }
+
+    #[test]
+    fn fechar_o_jogo_devolve_a_pilula_ao_automatico() {
+        let fechou = Momento { partida_viva: false, ..na_area_de_trabalho() };
+        assert_eq!(escondida_no_jogo_a().conferir(&fechou), Validade::Acabou);
+        let ja_no_outro = Momento { partida_viva: false, ..jogando(JOGO_B) };
+        assert_eq!(escondida_no_jogo_a().conferir(&ja_no_outro), Validade::Acabou);
+    }
+
+    #[test]
+    fn esconder_num_jogo_nao_esconde_em_outro_aberto_ao_mesmo_tempo() {
+        assert_eq!(escondida_no_jogo_a().conferir(&jogando(JOGO_B)), Validade::Suspensa);
+    }
+
+    #[test]
+    fn o_controle_que_cai_no_meio_do_jogo_nao_traz_a_pilula_escondida() {
+        let escolha = escondida_no_jogo_a();
+        let caiu = Momento { ligado: false, automatico: false, ..jogando(JOGO_A) };
+        assert_eq!(escolha.conferir(&caiu), Validade::Vale(escolha));
+    }
+
+    #[test]
+    fn a_pilula_mostrada_na_area_de_trabalho_sai_quando_o_controle_desliga() {
+        let desligou = Momento { ligado: false, ..na_area_de_trabalho() };
+        assert_eq!(mostrada_na_area_de_trabalho().conferir(&desligou), Validade::Acabou);
+        assert_eq!(
+            mostrada_na_area_de_trabalho().conferir(&na_area_de_trabalho()),
+            Validade::Vale(mostrada_na_area_de_trabalho())
+        );
+    }
+
+    #[test]
+    fn mostrar_antes_de_ligar_o_controle_dura_ate_ele_desligar() {
+        let sem_controle = EscolhaAMao { com_controle: false, ..mostrada_na_area_de_trabalho() };
+        let desligado = Momento { ligado: false, ..na_area_de_trabalho() };
+        assert_eq!(sem_controle.conferir(&desligado), Validade::Vale(sem_controle));
+        assert_eq!(
+            sem_controle.conferir(&na_area_de_trabalho()),
+            Validade::Vale(mostrada_na_area_de_trabalho())
+        );
+    }
+
+    #[test]
+    fn mostrar_de_novo_no_jogo_devolve_ao_automatico() {
+        let escolha = EscolhaAMao { mostrar: true, ..escondida_no_jogo_a() };
+        assert_eq!(escolha.conferir(&jogando(JOGO_A)), Validade::Acabou);
+    }
+
+    #[test]
+    fn no_modo_desligada_o_atalho_continua_mandando() {
+        let escolha = mostrada_na_area_de_trabalho();
+        let sem_nada = Momento {
+            modo_desligada: true,
+            ligado: false,
+            partida_viva: false,
+            automatico: false,
+            jogo: Some(JOGO_B),
+        };
+        assert_eq!(escolha.conferir(&sem_nada), Validade::Vale(escolha));
+    }
 
     #[test]
     fn a_tecla_que_o_windows_nao_aceita_devolve_o_atalho_de_antes() {
