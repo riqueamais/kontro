@@ -579,11 +579,12 @@ fn avisar_que_fica_na_bandeja(app: &AppHandle) {
         atual.clone()
     };
     let _ = app.emit("kontro://config", &cfg);
-    avisos::mostrar(
+    avisos::mostrar_com_destino(
         app,
         "O Kontro continua na bandeja",
         "Clique no ícone para ver a bateria.",
         avisos::imagem_do_app(),
+        None,
     );
 }
 
@@ -640,7 +641,7 @@ fn trazer_principal(app: &AppHandle) {
     let _ = janela.set_focus();
 }
 
-fn abrir_aba_principal(app: &AppHandle, aba: Option<&str>) {
+pub(crate) fn abrir_aba_principal(app: &AppHandle, aba: Option<&str>) {
     trazer_principal(app);
     if let Some(aba) = aba {
         let _ = app.emit_to(janelas::PRINCIPAL, "kontro://abrir-aba", aba);
@@ -846,16 +847,17 @@ fn avisar_versao_nova(app: &AppHandle, beta: bool, envio: mpsc::Sender<Pedido>) 
         } else {
             format!("Kontro {} disponível", novidade.versao)
         };
-        avisos::mostrar(
+        let compartilhado = app.state::<Arc<Compartilhado>>();
+        *compartilhado.novidade.lock().unwrap() = Some(novidade);
+        emitir_novidade(&app);
+
+        avisos::mostrar_com_destino(
             &app,
             &titulo,
             "Abra as configurações do Kontro para instalar.",
             avisos::imagem_do_app(),
+            Some("config"),
         );
-
-        let compartilhado = app.state::<Arc<Compartilhado>>();
-        *compartilhado.novidade.lock().unwrap() = Some(novidade);
-        emitir_novidade(&app);
     });
 }
 

@@ -12,8 +12,23 @@ use crate::sistema;
 const TAMANHO: u32 = 96;
 
 pub fn mostrar(app: &AppHandle, titulo: &str, corpo: &str, imagem: Option<PathBuf>) {
+    mostrar_com_destino(app, titulo, corpo, imagem, Some("resumo"));
+}
+
+pub fn mostrar_com_destino(
+    app: &AppHandle,
+    titulo: &str,
+    corpo: &str,
+    imagem: Option<PathBuf>,
+    aba: Option<&'static str>,
+) {
     let id = id_do_app(app);
-    let mut aviso = Toast::new(&id).title(titulo).text1(corpo);
+    let ao_clicar = app.clone();
+    let mut aviso = Toast::new(&id).title(titulo).text1(corpo).on_activated(move |_| {
+        let app = ao_clicar.clone();
+        let _ = ao_clicar.run_on_main_thread(move || crate::abrir_aba_principal(&app, aba));
+        Ok(())
+    });
     if let Some(caminho) = imagem.as_deref() {
         aviso = aviso.icon(caminho, IconCrop::Circular, "");
     }
