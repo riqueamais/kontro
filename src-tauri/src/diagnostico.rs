@@ -1,5 +1,6 @@
 use std::fmt::Write;
 
+use crate::conhecidos::Conhecidos;
 use crate::dispositivo::descoberta::{self, Controle};
 use crate::dispositivo::receptores::{self, Exame, Identidade};
 use crate::dispositivo::{gatt, hid, pnp, vigia, xinput};
@@ -22,6 +23,7 @@ pub fn escrever(caminho: &str, ao_vivo: Option<AoVivo>) -> std::io::Result<()> {
 
     let controles = descoberta::descobrir();
     let mut enderecos: Vec<u64> = controles.iter().map(|c| c.endereco).collect();
+    enderecos.extend(Conhecidos::carregar().itens().iter().map(|c| c.como_controle().endereco));
     if let Some(v) = &ao_vivo {
         enderecos.extend(v.estados.iter().filter_map(|e| u64::from_str_radix(&e.chave, 16).ok()));
     }
@@ -245,8 +247,6 @@ fn contar_avisos_do_vigia(t: &mut String) {
 }
 
 fn secao_monitor(t: &mut String) {
-    let _ = writeln!(t, "=== O que o monitor conclui ===");
-
     let mut monitor = crate::monitor::Monitor::novo();
     let mut panorama = None;
     let comeco = crate::tempo::agora();
@@ -259,7 +259,10 @@ fn secao_monitor(t: &mut String) {
     }
 
     let Some(panorama) = panorama else {
-        let _ = writeln!(t, "   (o ciclo nao chegou a produzir estado)");
+        let _ = writeln!(
+            t,
+            "=== O que o monitor conclui ===\n   (o ciclo nao chegou a produzir estado)"
+        );
         return;
     };
 
