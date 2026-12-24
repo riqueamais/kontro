@@ -53,6 +53,10 @@ Baixe o `Setup.exe` da [última release](../../releases/latest). A instalação 
 usuário, não pede administrador, e o app avisa quando há versão nova nas releases
 publicadas aqui; instalar é um clique em Configurações.
 
+> O instalador não é assinado com um certificado do Windows, então o SmartScreen pode mostrar
+> a tela "O Windows protegeu o computador" na primeira instalação. Se você baixou daqui,
+> clique em **Mais informações** e em **Executar assim mesmo**.
+
 ## Configuração
 
 Na primeira abertura o app se explica em seis telas — o que o ícone diz, por que não há
@@ -63,7 +67,13 @@ Pelo ícone na bandeja, em Configurações:
 
 - Iniciar com o Windows e iniciar minimizado
 - O que o botão X faz: minimizar para a bandeja ou encerrar o app
-- Limiares de aviso de carga baixa e de carga crítica
+- Limiares de aviso de carga baixa e de carga crítica. Carga igual ao limiar já conta
+- Aviso por tempo restante: além da porcentagem, dá para pedir um aviso quando faltarem
+  30 min, 1 h, 2 h ou 3 h de jogo. Vem desligado e usa o consumo medido, então só vale
+  depois de haver medição. No `settings.json` é o `WarnMinutes`, em minutos, com `0` para
+  desligado
+- Qual controle aparece na bandeja, quando há dois ou mais: *Fixar na bandeja*, em *Seus
+  controles*. Com o controle fixado desligado, o app volta a escolher sozinho
 - Sobreposição: quando aparece, em qual tela, tamanho e transparência
 - Onde a pílula mora: solte ela e arraste até qualquer ponto da tela. Perto de um
   canto ou do meio da borda ela encaixa sozinha
@@ -142,15 +152,20 @@ Há dois canais, um por branch, e a build é automática nos dois:
   `vX.Y.Z`, com o `latest.json` que todo mundo consulta. Se essa versão já saiu, a
   pipeline não faz nada.
 
-Nos dois canais, `verificar` e `empacotar` rodam em paralelo. A publicação só começa
-depois dos dois passarem, com formatação, testes, exemplos, build do front, artefatos
-gerados em dia e instalador assinado. Quem
-decide se há o que publicar é um job curto no Linux, então um push sem versão nova nem
-chega a subir a máquina Windows. Push que só mexe em `docs/`, em `.md`, no
-`assets/banner.html` ou na `LICENSE` não gera versão; a landing sai pelo GitHub Pages, que
-publica o `docs/` da `main` sozinho. Na `develop`, um push novo cancela a beta que ainda
-estava sendo empacotada, porque ela já nasceria velha; na `main` cada versão espera a
-anterior terminar.
+Nos dois canais, `verificar` e `empacotar` rodam em paralelo. Com o instalador pronto,
+`experimentar` confere a assinatura com a chave pública do `tauri.conf.json`, instala em
+silêncio numa máquina limpa, confere a versão do exe e abre o app. A publicação só começa
+depois dos três passarem. A chave que assina as atualizações só existe no passo que monta
+o instalador, nunca no que compila. Quem decide se há o que publicar é um job curto no
+Linux, então um push sem versão nova nem chega a subir a máquina Windows. Push que só mexe
+em `docs/`, em `.md`, no `assets/banner.html` ou na `LICENSE` não gera versão; a landing
+sai pelo GitHub Pages, que publica o `docs/` da `main` sozinho. Na `develop`, um push novo
+cancela a beta que ainda estava sendo verificada ou empacotada, porque ela já nasceria
+velha; a que já está publicando termina. Na `main` cada versão espera a anterior terminar.
+
+Antes de publicar, a pipeline lê o manifesto público e recusa uma versão mais velha que a
+dele. É o que acontece ao reexecutar um run antigo. No fim ela baixa o manifesto de novo e
+confere versão, endereço e assinatura.
 
 Branch de trabalho não roda nada no push: ela é verificada quando vira PR, uma vez por
 push, e o push novo cancela a verificação anterior do mesmo PR.
@@ -160,18 +175,45 @@ Para lançar, o commit `Versao X.Y.Z` sobe o número nos lugares de sempre — `
 vai para a `main`. A pipeline lê só o `tauri.conf.json` e carimba o mesmo número no
 `Cargo.toml` na hora da build, então o binário nunca sai dizendo outro número.
 
-A nota da release é a lista dos assuntos dos commits desde a última estável publicada,
-sem os commits `Versao`: o assunto do commit é o que a pessoa lê em Configurações. Quem
-quiser escrever a nota da estável à mão empurra uma tag anotada `vX.Y.Z` antes do merge. O
-formato que o cartão de versão nova entende é: uma manchete na primeira linha, uma linha em
-branco, e depois parágrafos separados por linha em branco ou uma lista com `-`; `**trecho**`
-sai em negrito, e uma linha começando por `#` vira rótulo de seção.
+A nota da release é a lista dos assuntos dos commits desde a última estável publicada, sem
+os commits `Versao` e os `Dependencias` do Dependabot: o assunto do commit é o que a
+pessoa lê em Configurações. Quem quiser escrever a nota da estável à mão empurra uma tag
+anotada `vX.Y.Z` antes do merge. O formato que o cartão de versão nova entende é: uma
+manchete na primeira linha, uma linha em branco, e depois parágrafos separados por linha
+em branco ou uma lista com `-`; `**trecho**` sai em negrito, e uma linha começando por `#`
+vira rótulo de seção.
 
 A beta parte do número da `develop`, mas nunca fica abaixo da última estável: com a
 `v2.13.4` publicada e a `develop` ainda em `2.13.4`, a beta sai `2.13.5-beta.N`. Assim
 quem liga a opção sempre recebe a beta, e quem está numa beta recebe a estável seguinte
 assim que ela sai, porque `2.14.0` é maior que `2.14.0-beta.9`. Desligar a opção não volta
 para a estável: o app fica na beta até sair uma estável maior que ela.
+
+### Se uma versão sair com defeito
+
+**Nunca apague a release nem reutilize o número.** Quem já instalou a `X.Y.Z` só recebe um
+número maior, então republicar o mesmo não chega a ninguém. E sem a release a conta da
+próxima versão pode voltar para trás.
+
+1. Tire a versão ruim da oferta, apontando `latest` para a anterior. Quem ainda não
+   atualizou deixa de recebê-la:
+
+   ```bash
+   gh release edit v<anterior> --latest
+   ```
+
+2. Reverta ou corrija o defeito e lance a `X.Y.Z+1` pelo caminho normal. Ela vira a
+   `latest` ao ser publicada e chega também a quem ficou na ruim.
+
+O app não volta de versão sozinho: até a `X.Y.Z+1` sair, quem está na ruim precisa baixar o
+`Setup.exe` da anterior na mão.
+
+### Dependências
+
+O Dependabot abre PRs semanais para a `develop`, com o `dependabot.yml` que estiver na
+`main`, e o workflow `auditar` roda `npm audit` e `cargo audit` toda segunda-feira. Ele
+não bloqueia nada: um aviso ainda sem correção não pode travar o lançamento de um
+conserto.
 
 ## Licença
 

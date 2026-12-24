@@ -68,11 +68,12 @@ Limiares de cor do anel: **são os mesmos que o usuário configurou para os avis
 não uma segunda escala paralela. O anel fica âmbar exatamente quando o app diz "carga
 baixa", e vermelho exatamente quando ele diz "carga crítica".
 
-    carga >= WarnThreshold          AccentGreen
-    CriticalThreshold <= carga < W  Amber
-    carga < CriticalThreshold       Red
+    carga > WarnThreshold           AccentGreen
+    CriticalThreshold < carga <= W  Amber
+    carga <= CriticalThreshold      Red
 
-Com o padrão (avisar em 20%, crítico em 10%) o anel fica verde até 20%. Quem quiser o
+Carga **igual** ao limiar já é da faixa, no anel, no texto, no aviso e no Diário. Com o
+padrão (avisar em 20%, crítico em 10%) o anel fica verde até 21% e âmbar em 20%. Quem quiser o
 verde só acima de 60% sobe o limiar de aviso — a cor acompanha. Em Rust isso é
 `Settings::limiares()`; no front, `useLimiares()`. Nenhum dos dois crava número.
 
