@@ -555,7 +555,8 @@ impl History {
             while i + 1 < serie.len() && !quebra(&serie[i], &serie[i + 1]) {
                 i += 1;
             }
-            if serie[i].t - serie[inicio].t >= DURACAO_MINIMA_DE_SESSAO_MS {
+            let so_carregou = serie[inicio].no_cabo() && serie[i].p > serie[inicio].p;
+            if serie[i].t - serie[inicio].t >= DURACAO_MINIMA_DE_SESSAO_MS && !so_carregou {
                 saida.push(Sessao {
                     inicio: serie[inicio].t,
                     fim: serie[i].t,
@@ -687,7 +688,8 @@ fn quantas(por_controle: &HashMap<String, Vec<Amostra>>) -> usize {
 }
 
 fn quebra(anterior: &Amostra, seguinte: &Amostra) -> bool {
-    if anterior.desligado() {
+    let entrou_ou_saiu_do_cabo = !seguinte.desligado() && anterior.no_cabo() != seguinte.no_cabo();
+    if anterior.desligado() || entrou_ou_saiu_do_cabo {
         return true;
     }
     let limite =
@@ -735,7 +737,13 @@ fn descargas(serie: &[Amostra]) -> Vec<Descarga> {
             continue;
         }
 
-        let inicio = i;
+        let mut inicio = i;
+        while inicio > 0
+            && serie[inicio - 1].p == serie[inicio].p
+            && !quebra(&serie[inicio - 1], &serie[inicio])
+        {
+            inicio -= 1;
+        }
         let mut fim = i + 1;
         while fim + 1 < serie.len()
             && serie[fim + 1].p <= serie[fim].p
@@ -1548,6 +1556,54 @@ mod testes {
         ];
         let taxa = historico(a).consumo_por_hora("c").expect("duas quedas medidas");
         assert!((taxa - 5.0).abs() < 0.01, "o pedaco do primeiro degrau entrou na conta: {taxa}");
+    }
+
+    fn semana_em_degraus_de_dez(minutos_por_dia: i64) -> History {
+        const MINUTOS_POR_PONTO: i64 = 6;
+        let agora = tempo::agora();
+        let mut h = historico(Vec::new());
+        let mut jogados = 0;
+        for dia in (1..=6).rev() {
+            let inicio = agora - dia * 24 * HORA;
+            for minuto in 0..minutos_por_dia {
+                let carga = 100 - (jogados / MINUTOS_POR_PONTO) as i32;
+                let lida = (carga / 10 * 10 + 5).min(100);
+                h.adicionar("c", lida, inicio + minuto * MINUTO, Via::SemFio);
+                jogados += 1;
+            }
+            let ultima = h.ultimo("c").unwrap().p;
+            h.marcar_desligado("c", ultima, inicio + minutos_por_dia * MINUTO);
+        }
+        h
+    }
+
+    #[test]
+    fn degraus_de_dez_nao_inflam_a_media_da_semana() {
+        for minutos_por_dia in [70, 80, 90] {
+            let taxa = semana_em_degraus_de_dez(minutos_por_dia)
+                .consumo_por_hora("c")
+                .expect("ha a media da semana");
+            assert!(
+                (8.0..=12.5).contains(&taxa),
+                "{minutos_por_dia} min por dia: gasta 10 por hora e a conta deu {taxa}"
+            );
+        }
+    }
+
+    #[test]
+    fn o_cabo_com_carga_nao_se_mistura_com_a_sessao_seguinte() {
+        let agora = tempo::agora();
+        let h = historico(vec![
+            com_via(agora - 200 * MINUTO, 45, Via::Cabo),
+            com_via(agora - 160 * MINUTO, 75, Via::Cabo),
+            com_via(agora - 120 * MINUTO, 95, Via::Cabo),
+            com_via(agora - 119 * MINUTO, 95, Via::SemFio),
+            com_via(agora - 60 * MINUTO, 85, Via::SemFio),
+            com_via(agora, 75, Via::SemFio),
+        ]);
+        let sessoes = h.sessoes("c");
+        assert_eq!(sessoes.len(), 1, "carregar nao e jogar");
+        assert_eq!((sessoes[0].de, sessoes[0].ate), (95, 75));
     }
 
     #[test]
