@@ -189,6 +189,14 @@ body[data-janela="principal"] .indice-dos-ajustes {
   margin-bottom: var(--space-2);
   padding: var(--space-2) 0;
   background: var(--ink);
+  animation: kontro-cobrir-o-que-rola linear both;
+  animation-timeline: scroll(nearest block);
+  animation-range: 72px 96px;
+}
+@keyframes kontro-cobrir-o-que-rola {
+  from {
+    background: transparent;
+  }
 }
 
 body[data-janela="principal"] .indice-dos-ajustes .botao {
