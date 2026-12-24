@@ -1,7 +1,14 @@
+use std::io::ErrorKind;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::{Deserialize, Serialize};
 
 use crate::atalho;
-use crate::caminhos;
+use crate::caminhos::{self, Carga};
+
+const ARQUIVO: &str = "settings.json";
+
+static ARQUIVO_NAO_LIDO: AtomicBool = AtomicBool::new(false);
 
 pub const ATALHO_DA_PILULA: &str = "Ctrl+Shift+KeyK";
 pub const ATALHO_DE_MOVER: &str = "Ctrl+Shift+KeyM";
@@ -52,6 +59,8 @@ pub const CAMPOS_DA_CONFIG: &[(&str, &str)] = &[
     ("NotificationsEnabled", "boolean"),
     ("WarnThreshold", "number"),
     ("CriticalThreshold", "number"),
+    ("WarnMinutes", "number"),
+    ("PinnedController", "string"),
     ("ConnectToastEnabled", "boolean"),
     ("OverlayMode", "OverlayMode"),
     ("OverlayX", "number"),
@@ -78,6 +87,8 @@ pub struct Settings {
     pub notifications_enabled: bool,
     pub warn_threshold: i32,
     pub critical_threshold: i32,
+    pub warn_minutes: i32,
+    pub pinned_controller: String,
     pub connect_toast_enabled: bool,
     pub overlay_mode: OverlayMode,
     pub overlay_x: f64,
@@ -104,6 +115,8 @@ impl Default for Settings {
             notifications_enabled: true,
             warn_threshold: 20,
             critical_threshold: 10,
+            warn_minutes: 0,
+            pinned_controller: String::new(),
             connect_toast_enabled: true,
             overlay_mode: OverlayMode::EmJogo,
             overlay_x: 1.0,
@@ -125,25 +138,29 @@ impl Default for Settings {
 
 impl Settings {
     pub fn carregar() -> Self {
-        let Some(bruto) = caminhos::ler("settings.json") else {
-            return Settings::default();
+        let (cfg, descartou) = match caminhos::carregar(ARQUIVO, Self::de_texto) {
+            Carga::Pronta(lida) => lida,
+            Carga::Ausente | Carga::Ilegivel => return Settings::default(),
+            Carga::Indisponivel => {
+                ARQUIVO_NAO_LIDO.store(true, Ordering::Relaxed);
+                return Settings::default();
+            }
         };
-
-        match serde_json::from_str::<Settings>(&bruto) {
-            Ok(mut cfg) => {
-                if let Some((x, y)) = posicao_do_canto_antigo(&bruto) {
-                    cfg.overlay_x = x;
-                    cfg.overlay_y = y;
-                }
-                cfg.ajustar();
-                cfg
-            }
-            Err(_) => {
-                let caminho = caminhos::arquivo("settings.json");
-                let _ = std::fs::rename(&caminho, caminho.with_extension("json.invalido"));
-                Settings::default()
-            }
+        if descartou && caminhos::guardar_copia(ARQUIVO).is_ok() {
+            cfg.salvar();
         }
+        cfg
+    }
+
+    fn de_texto(bruto: &str) -> Option<(Self, bool)> {
+        let json: serde_json::Value = serde_json::from_str(bruto).ok()?;
+        let (mut cfg, descartou) = aproveitar(json.as_object()?)?;
+        if let Some((x, y)) = posicao_do_canto_antigo(bruto) {
+            cfg.overlay_x = x;
+            cfg.overlay_y = y;
+        }
+        cfg.ajustar();
+        Some((cfg, descartou))
     }
 
     pub fn tema_claro(&self) -> bool {
@@ -173,6 +190,7 @@ impl Settings {
     pub fn ajustar(&mut self) {
         self.warn_threshold = self.warn_threshold.clamp(5, 90);
         self.critical_threshold = self.critical_threshold.clamp(1, self.warn_threshold - 1);
+        self.warn_minutes = self.warn_minutes.clamp(0, 240);
         self.overlay_scale = self.overlay_scale.clamp(0.75, 2.0);
         self.overlay_opacity = self.overlay_opacity.clamp(0.3, 1.0);
         self.overlay_x = ponto_valido(self.overlay_x);
@@ -188,12 +206,52 @@ impl Settings {
         }
     }
 
+    pub fn esquecer_controle(&mut self, chave: &str) -> bool {
+        let era_o_fixado = !chave.is_empty() && self.pinned_controller == chave;
+        if era_o_fixado {
+            self.pinned_controller.clear();
+        }
+        era_o_fixado
+    }
+
+    pub fn seguir_controle(&mut self, trocas: &[(String, String)]) -> bool {
+        let Some((_, nova)) = trocas.iter().find(|(de, _)| *de == self.pinned_controller) else {
+            return false;
+        };
+        self.pinned_controller = nova.clone();
+        true
+    }
+
     pub fn salvar(&self) {
-        caminhos::garantir_dir();
-        if let Ok(t) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(caminhos::arquivo("settings.json"), t);
+        if ARQUIVO_NAO_LIDO.load(Ordering::Relaxed) {
+            match caminhos::guardar_copia(ARQUIVO) {
+                Err(erro) if erro.kind() != ErrorKind::NotFound => return,
+                _ => ARQUIVO_NAO_LIDO.store(false, Ordering::Relaxed),
+            }
+        }
+        if let Ok(texto) = serde_json::to_string_pretty(self) {
+            let _ = caminhos::gravar(ARQUIVO, &texto);
         }
     }
+}
+
+fn aproveitar(gravados: &serde_json::Map<String, serde_json::Value>) -> Option<(Settings, bool)> {
+    let mut campos = serde_json::to_value(Settings::default()).ok()?;
+    let mut cfg = Settings::default();
+    let mut descartou = false;
+
+    for (nome, valor) in gravados {
+        let Some(campo) = campos.get_mut(nome) else { continue };
+        let padrao = std::mem::replace(campo, valor.clone());
+        match serde_json::from_value(campos.clone()) {
+            Ok(lida) => cfg = lida,
+            Err(_) => {
+                campos[nome] = padrao;
+                descartou = true;
+            }
+        }
+    }
+    Some((cfg, descartou))
 }
 
 fn ponto_valido(valor: f64) -> f64 {
@@ -332,5 +390,54 @@ mod testes {
         assert_eq!(cfg.warn_threshold, antes.warn_threshold);
         assert_eq!(cfg.critical_threshold, antes.critical_threshold);
         assert_eq!(cfg.overlay_scale, antes.overlay_scale);
+    }
+
+    #[test]
+    fn um_valor_desconhecido_nao_derruba_as_outras_configuracoes() {
+        let bruto = r#"{"Theme":"Futuro","WarnThreshold":35,"FirstRunDone":true,
+            "OverlayCorner":"SuperiorEsquerdo","BetaUpdates":"sim","CloseAction":"Exit"}"#;
+        let (cfg, descartou) = Settings::de_texto(bruto).expect("o arquivo e legivel");
+        assert!(descartou, "a copia do arquivo depende disto");
+        assert_eq!(cfg.theme, Theme::Sistema);
+        assert!(!cfg.beta_updates);
+        assert_eq!(cfg.warn_threshold, 35);
+        assert_eq!(cfg.close_action, CloseAction::Exit);
+        assert!(cfg.first_run_done, "o passo a passo reabriria");
+        assert_eq!((cfg.overlay_x, cfg.overlay_y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn arquivo_inteiro_nao_descarta_nada_e_arquivo_cortado_nao_e_lido() {
+        let escolhida = Settings { warn_minutes: 60, theme: Theme::Brasa, ..Default::default() };
+        let texto = serde_json::to_string_pretty(&escolhida).unwrap();
+        let (cfg, descartou) = Settings::de_texto(&texto).unwrap();
+        assert!(!descartou);
+        assert_eq!((cfg.warn_minutes, cfg.theme), (60, Theme::Brasa));
+        assert!(Settings::de_texto(&texto[..texto.len() / 2]).is_none());
+        assert!(Settings::de_texto("[]").is_none());
+    }
+
+    #[test]
+    fn o_aviso_por_tempo_nasce_desligado_e_cabe_em_quatro_horas() {
+        assert_eq!(Settings::default().warn_minutes, 0);
+        for (pedido, fica) in [(-5, 0), (90, 90), (9_000, 240)] {
+            let mut cfg = Settings { warn_minutes: pedido, ..Default::default() };
+            cfg.ajustar();
+            assert_eq!(cfg.warn_minutes, fica);
+        }
+    }
+
+    #[test]
+    fn o_controle_fixado_sai_ao_ser_esquecido_e_segue_a_troca_de_chave() {
+        let mut cfg = Settings { pinned_controller: "xinput:0".into(), ..Default::default() };
+        assert!(!cfg.esquecer_controle("xinput:1"));
+        assert!(cfg.seguir_controle(&[
+            ("xinput:0".into(), "xinput:1".into()),
+            ("xinput:1".into(), "xinput:0".into()),
+        ]));
+        assert_eq!(cfg.pinned_controller, "xinput:1");
+        assert!(cfg.esquecer_controle("xinput:1"));
+        assert_eq!(cfg.pinned_controller, "");
+        assert!(!cfg.esquecer_controle(""));
     }
 }

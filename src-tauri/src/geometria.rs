@@ -57,10 +57,10 @@ pub const SETA_LARGURA: f32 = 30.0;
 pub const INK: &str = "#0B0E11";
 pub const RISCO_LARGURA: f32 = 46.0;
 
-pub fn cor_do_nivel(percent: i32, vermelho_abaixo: i32, ambar_abaixo: i32) -> &'static str {
-    if percent < vermelho_abaixo {
+pub fn cor_do_nivel(percent: i32, critico: i32, aviso: i32) -> &'static str {
+    if percent <= critico {
         VERMELHO
-    } else if percent < ambar_abaixo {
+    } else if percent <= aviso {
         AMBAR
     } else {
         VERDE
@@ -93,4 +93,17 @@ pub fn arco_em(varredura: f32, r: f32) -> String {
     let (x1, y1) = ponto(-90.0 + varredura);
     let maior = if varredura > 180.0 { 1 } else { 0 };
     format!("M{x0} {y0} A{r} {r} 0 {maior} 1 {x1} {y1}")
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn a_carga_igual_ao_limiar_ja_tem_a_cor_da_faixa() {
+        assert_eq!(cor_do_nivel(21, 10, 20), VERDE);
+        assert_eq!(cor_do_nivel(20, 10, 20), AMBAR);
+        assert_eq!(cor_do_nivel(11, 10, 20), AMBAR);
+        assert_eq!(cor_do_nivel(10, 10, 20), VERMELHO);
+    }
 }

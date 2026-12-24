@@ -1,11 +1,34 @@
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::Arc;
 
-use windows::core::HSTRING;
+use windows::core::{IInspectable, HSTRING};
 use windows::Devices::Enumeration::{DeviceInformation, DeviceInformationUpdate, DeviceWatcher};
 use windows::Devices::HumanInterfaceDevice::HidDevice;
 use windows::Foundation::TypedEventHandler;
 
 use super::{descoberta, hid};
+
+static DEPOIS_DA_ENUMERACAO: AtomicUsize = AtomicUsize::new(0);
+
+pub fn avisos_depois_da_enumeracao() -> usize {
+    DEPOIS_DA_ENUMERACAO.load(Ordering::Relaxed)
+}
+
+#[derive(Clone)]
+struct Aviso {
+    canal: Sender<()>,
+    enumerou: Arc<AtomicBool>,
+}
+
+impl Aviso {
+    fn dar(&self) {
+        if self.enumerou.load(Ordering::Relaxed) {
+            DEPOIS_DA_ENUMERACAO.fetch_add(1, Ordering::Relaxed);
+        }
+        let _ = self.canal.send(());
+    }
+}
 
 pub struct Vigia {
     observadores: Vec<DeviceWatcher>,
@@ -33,18 +56,35 @@ pub fn observar(canal: Sender<()>) -> Vigia {
             continue;
         };
 
-        let entrou = canal.clone();
+        let aviso = Aviso { canal: canal.clone(), enumerou: Arc::new(AtomicBool::new(false)) };
+
+        let entrou = aviso.clone();
         let _ = observador.Added(&TypedEventHandler::<DeviceWatcher, DeviceInformation>::new(
             move |_, _| {
-                let _ = entrou.send(());
+                entrou.dar();
                 Ok(())
             },
         ));
 
-        let saiu = canal.clone();
+        let saiu = aviso.clone();
         let _ = observador.Removed(
             &TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(move |_, _| {
-                let _ = saiu.send(());
+                saiu.dar();
+                Ok(())
+            }),
+        );
+
+        let mudou = aviso.clone();
+        let _ = observador.Updated(
+            &TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(move |_, _| {
+                mudou.dar();
+                Ok(())
+            }),
+        );
+
+        let _ = observador.EnumerationCompleted(
+            &TypedEventHandler::<DeviceWatcher, IInspectable>::new(move |_, _| {
+                aviso.enumerou.store(true, Ordering::Relaxed);
                 Ok(())
             }),
         );

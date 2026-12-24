@@ -19,9 +19,14 @@ pub struct VinculoGatt {
     _dispositivo: BluetoothLEDevice,
     caracteristica: GattCharacteristic,
     inscricao: i64,
+    notifica: bool,
 }
 
 impl VinculoGatt {
+    pub fn notifica(&self) -> bool {
+        self.notifica
+    }
+
     pub fn endereco(&self) -> u64 {
         self.endereco
     }
@@ -83,13 +88,16 @@ pub fn abrir(endereco: u64, canal: Sender<AvisoGatt>) -> Result<(VinculoGatt, Op
     );
     let inscricao = caracteristica.ValueChanged(&manipulador)?;
 
-    let _ = caracteristica
+    let notifica = caracteristica
         .WriteClientCharacteristicConfigurationDescriptorAsync(
             GattClientCharacteristicConfigurationDescriptorValue::Notify,
-        )?
-        .join();
+        )
+        .and_then(|escrita| escrita.join())
+        .is_ok_and(|status| status == GattCommunicationStatus::Success);
 
-    Ok((VinculoGatt { endereco, _dispositivo: dispositivo, caracteristica, inscricao }, inicial))
+    let vinculo =
+        VinculoGatt { endereco, _dispositivo: dispositivo, caracteristica, inscricao, notifica };
+    Ok((vinculo, inicial))
 }
 
 pub fn reler(vinculo: &VinculoGatt) -> Option<i32> {

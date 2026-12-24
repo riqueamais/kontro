@@ -31,12 +31,25 @@ pub fn slots_conectados() -> Vec<u32> {
     (0u32..4).filter(|s| conectado(*s)).collect()
 }
 
-pub fn alguem_no_cabo() -> bool {
-    (0u32..4).any(|s| matches!(bateria(s), Some((TIPO_COM_FIO, _))))
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Alimentacao {
+    pub algum_no_cabo: bool,
+    pub algum_na_bateria: bool,
 }
 
-pub fn alguem_na_bateria() -> bool {
-    (0u32..4).any(|s| matches!(bateria(s), Some((TIPO_ALCALINA | TIPO_RECARREGAVEL, _))))
+pub fn alimentacao_do_slot(slot: u32) -> Alimentacao {
+    let tipo = bateria(slot).map(|(tipo, _)| tipo);
+    Alimentacao {
+        algum_no_cabo: tipo == Some(TIPO_COM_FIO),
+        algum_na_bateria: matches!(tipo, Some(TIPO_ALCALINA | TIPO_RECARREGAVEL)),
+    }
+}
+
+pub fn alimentacao() -> Alimentacao {
+    (0u32..4).map(alimentacao_do_slot).fold(Alimentacao::default(), |soma, um| Alimentacao {
+        algum_no_cabo: soma.algum_no_cabo || um.algum_no_cabo,
+        algum_na_bateria: soma.algum_na_bateria || um.algum_na_bateria,
+    })
 }
 
 pub fn carga_do_slot(slot: u32) -> Option<i32> {
@@ -46,8 +59,11 @@ pub fn carga_do_slot(slot: u32) -> Option<i32> {
     }
 }
 
-pub fn carga_de_qualquer_slot() -> Option<i32> {
-    (0u32..4).find_map(carga_do_slot)
+pub fn carga_do_unico_slot() -> Option<i32> {
+    match slots_conectados()[..] {
+        [slot] => carga_do_slot(slot),
+        _ => None,
+    }
 }
 
 pub fn descrever() -> Vec<String> {

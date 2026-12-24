@@ -261,10 +261,24 @@ impl EstadoDoControle {
 
     pub fn faixa(&self, limiares: Limiares) -> &'static str {
         match self.preenchimento {
-            Some(p) if p < limiares.critico => "carga crítica",
-            Some(p) if p < limiares.aviso => "carga baixa",
+            Some(p) if p <= limiares.critico => "carga crítica",
+            Some(p) if p <= limiares.aviso => "carga baixa",
             _ => "com folga",
         }
+    }
+
+    pub fn sem_carga(&self) -> Self {
+        EstadoDoControle::montar(Bruto {
+            via: self.via,
+            carregando: self.carregando,
+            leitura_antiga: self.leitura_antiga,
+            nome: self.nome.clone(),
+            endereco: self.endereco.clone(),
+            chave: self.chave.clone(),
+            quantos_conhecidos: self.quantos_conhecidos,
+            procurando: self.procurando,
+            ..Default::default()
+        })
     }
 
     pub fn igual_a(&self, o: &EstadoDoControle) -> bool {
@@ -308,6 +322,26 @@ mod testes {
         );
         let folga = estado(Via::Bluetooth, Some(77));
         assert_eq!(resumo_do_estado(&folga, Limiares::PADRAO), "77%, com folga · Bluetooth");
+    }
+
+    #[test]
+    fn a_carga_igual_ao_limiar_ja_e_da_faixa() {
+        let faixa = |p| estado(Via::Bluetooth, Some(p)).faixa(Limiares::PADRAO);
+        assert_eq!(faixa(21), "com folga");
+        assert_eq!(faixa(20), "carga baixa");
+        assert_eq!(faixa(11), "carga baixa");
+        assert_eq!(faixa(10), "carga crítica");
+    }
+
+    #[test]
+    fn sem_carga_nao_sobra_numero_nem_autonomia() {
+        let mut antigo = estado(Via::Bluetooth, Some(47));
+        antigo.autonomia = Some("~5 h de jogo".into());
+        antigo.autonomia_minutos = Some(300);
+        let limpo = antigo.sem_carga();
+        assert_eq!((limpo.percentual, limpo.preenchimento), (None, None));
+        assert_eq!((limpo.autonomia, limpo.autonomia_minutos), (None, None));
+        assert_eq!((limpo.via, limpo.nome), (antigo.via, antigo.nome));
     }
 
     #[test]
