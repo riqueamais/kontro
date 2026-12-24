@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::{Update, UpdaterExt};
@@ -31,6 +33,32 @@ pub enum Consulta {
 struct Marca {
     ultima_checagem_ms: i64,
     versao_encontrada: Option<String>,
+}
+
+static INSTALACAO: Trava = Trava::nova();
+
+struct Trava(AtomicBool);
+
+pub struct Vez<'a>(&'a Trava);
+
+impl Trava {
+    const fn nova() -> Self {
+        Trava(AtomicBool::new(false))
+    }
+
+    fn tomar(&self) -> Option<Vez<'_>> {
+        (!self.0.swap(true, Ordering::AcqRel)).then_some(Vez(self))
+    }
+}
+
+impl Drop for Vez<'_> {
+    fn drop(&mut self) {
+        self.0 .0.store(false, Ordering::Release);
+    }
+}
+
+pub fn vez_de_instalar() -> Option<Vez<'static>> {
+    INSTALACAO.tomar()
 }
 
 #[derive(Serialize, Clone)]
@@ -94,21 +122,30 @@ async fn consultar(
 pub async fn instalar(app: &AppHandle, atualizacao: Box<Update>) -> Result<(), String> {
     let mut baixado: u64 = 0;
     let progresso = app.clone();
-    let fim = app.clone();
-    atualizacao
-        .download_and_install(
+    let pacote = atualizacao
+        .download(
             move |pedaco, total| {
                 baixado += pedaco as u64;
                 let _ = progresso
                     .emit("kontro://atualizacao", Andamento::Baixando { bytes: baixado, total });
             },
-            move || {
-                crate::marcar_atualizacao();
-                let _ = fim.emit("kontro://atualizacao", Andamento::Instalando);
-            },
+            || {},
         )
         .await
-        .map_err(|e| descrever(&e))
+        .map_err(|e| descrever(&e))?;
+
+    let _ = app.emit("kontro://atualizacao", Andamento::Instalando);
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::gravar_tudo(&app);
+        crate::marcar_atualizacao();
+        atualizacao.install(pacote).map_err(|e| {
+            crate::desmarcar_atualizacao();
+            descrever(&e)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn mais_nova(a: &str, b: &str) -> bool {
@@ -173,6 +210,16 @@ fn marcar_checagem(versao_encontrada: Option<String>) {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn duas_instalacoes_nao_correm_juntas() {
+        let trava = Trava::nova();
+        let primeira = trava.tomar();
+        assert!(primeira.is_some());
+        assert!(trava.tomar().is_none());
+        drop(primeira);
+        assert!(trava.tomar().is_some());
+    }
 
     #[test]
     fn a_versao_guardada_so_adianta_a_consulta_se_ainda_faltar_instalar() {

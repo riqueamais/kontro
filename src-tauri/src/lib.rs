@@ -68,6 +68,7 @@ pub(crate) enum Pedido {
     LerAgora,
     Renomear { chave: String, nome: String },
     Esquecer { chave: String },
+    Salvar(mpsc::Sender<()>),
     Encerrar(mpsc::Sender<()>),
     AnteciparChecagem,
     VersaoConsultada { deu_certo: bool },
@@ -233,10 +234,9 @@ pub fn executar() {
             }
 
             let pedido_explicito = std::env::args().any(|a| a == "--show");
-            let marca = consumir_marca_de_atualizacao();
-            let voltou_de_atualizacao = marca.is_some();
-            *compartilhado.veio_de.lock().unwrap() =
-                marca.filter(|v| v.trim() != env!("CARGO_PKG_VERSION"));
+            let veio_de = versao_de_origem(consumir_marca_de_atualizacao());
+            let voltou_de_atualizacao = veio_de.is_some();
+            *compartilhado.veio_de.lock().unwrap() = veio_de;
 
             if std::env::args().any(|a| a == "--painel") {
                 compartilhado.abrir_ao_carregar.lock().unwrap().push(janelas::PAINEL.to_string());
@@ -398,6 +398,13 @@ fn pedir_ao_ciclo(
     envio.send(pedido(feito)).is_ok() && esperar.recv_timeout(espera).is_ok()
 }
 
+pub(crate) fn gravar_tudo(app: &AppHandle) {
+    guardar_geometria(app);
+    if let Some(envio) = app.try_state::<mpsc::Sender<Pedido>>() {
+        pedir_ao_ciclo(&envio, Pedido::Salvar, ESPERA_PELO_CICLO);
+    }
+}
+
 fn sumir_da_vista(app: &AppHandle) {
     for rotulo in [janelas::PRINCIPAL, janelas::PAINEL] {
         if let Some(janela) = app.get_webview_window(rotulo) {
@@ -507,6 +514,10 @@ fn iniciar_ciclo(
                         orquestrador.primeiro_plano_mudou(&app);
                         conferir_topo_em
                             .get_or_insert_with(|| Instant::now() + ESPERA_APOS_TROCAR_O_FOCO);
+                    }
+                    Ok(Pedido::Salvar(feito)) => {
+                        monitor.salvar();
+                        let _ = feito.send(());
                     }
                     Ok(Pedido::AnteciparChecagem) => {
                         proxima_checagem = tempo::agora() + atualizacao::CARENCIA_DA_SUBIDA_MS;
@@ -1100,9 +1111,17 @@ fn consumir_marca_de_atualizacao() -> Option<String> {
     Some(versao)
 }
 
+fn versao_de_origem(marca: Option<String>) -> Option<String> {
+    marca.map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && v != env!("CARGO_PKG_VERSION"))
+}
+
 pub(crate) fn marcar_atualizacao() {
     caminhos::garantir_dir();
     let _ = std::fs::write(caminhos::arquivo("atualizando"), env!("CARGO_PKG_VERSION"));
+}
+
+pub(crate) fn desmarcar_atualizacao() {
+    let _ = std::fs::remove_file(caminhos::arquivo("atualizando"));
 }
 
 #[tauri::command]
@@ -1255,6 +1274,7 @@ async fn instalar_atualizacao(
     app: AppHandle,
     compartilhado: tauri::State<'_, Arc<Compartilhado>>,
 ) -> Result<bool, String> {
+    let _vez = atualizacao::vez_de_instalar().ok_or("a atualização já está em andamento")?;
     let beta = compartilhado.config.lock().unwrap().beta_updates;
 
     match atualizacao::procurar(&app, beta).await {
@@ -1393,6 +1413,13 @@ fn esconder_janela(app: AppHandle, rotulo: String) {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn a_marca_da_propria_versao_nao_conta_como_atualizacao() {
+        assert_eq!(versao_de_origem(None), None);
+        assert_eq!(versao_de_origem(Some(format!("{}\n", env!("CARGO_PKG_VERSION")))), None);
+        assert_eq!(versao_de_origem(Some("0.0.1\n".into())), Some("0.0.1".into()));
+    }
 
     #[test]
     fn a_saida_segura_o_primeiro_pedido_e_libera_depois_de_gravar() {
