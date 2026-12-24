@@ -720,12 +720,8 @@ fn troca_de_bateria(serie: &[Amostra], i: usize) -> bool {
 }
 
 fn voltou_um_degrau(passado: &[Amostra], antes: i32, depois: i32) -> bool {
-    let anda_em_degraus = passado
-        .iter()
-        .rev()
-        .find(|a| a.p != antes)
-        .is_some_and(|a| (a.p - antes).abs() >= DEGRAU_DE_VINTE);
-    anda_em_degraus && depois - antes <= DEGRAU_DE_VINTE
+    let saiu_de = passado.iter().rev().find(|a| a.p != antes).map(|a| a.p);
+    saiu_de == Some(depois) && depois - antes == DEGRAU_DE_VINTE
 }
 
 fn ultima_troca(serie: &[Amostra]) -> Option<i64> {
@@ -1660,6 +1656,8 @@ mod testes {
         assert_eq!(ultima_troca(&serie(&[60, 40, 40, 60, 40])), None);
         assert!(ultima_troca(&serie(&[40, 20, 100, 100])).is_some(), "pilha nova");
         assert!(ultima_troca(&serie(&[13, 12, 40, 40])).is_some(), "pilha usada");
+        assert!(ultima_troca(&serie(&[60, 60, 38, 38, 55])).is_some(), "Xbox lido de um em um");
+        assert!(ultima_troca(&serie(&[100, 40, 100])).is_some(), "subida maior que um degrau");
     }
 
     #[test]
