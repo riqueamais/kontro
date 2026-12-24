@@ -284,8 +284,14 @@ export function Configuracoes({
     if (!emAndamento.current) await procurar();
   };
 
+  const escolherMonitor = (OverlayMonitor: number) => {
+    setArraste(null);
+    gravar({ OverlayMonitor });
+  };
+
   const monitorDoPouso =
     arraste &&
+    !pilulaDesligada &&
     cfg.OverlayMonitor < 0 &&
     arraste.de !== arraste.ate &&
     arraste.ate >= 0 &&
@@ -467,7 +473,7 @@ export function Configuracoes({
             titulo={`Deixar no Monitor ${monitorDoPouso + 1}?`}
             descricao="Você levou a pílula para lá, mas ela segue o jogo e volta para a tela dele quando prende."
           >
-            <button className="botao" onClick={() => gravar({ OverlayMonitor: monitorDoPouso })}>
+            <button className="botao" onClick={() => escolherMonitor(monitorDoPouso)}>
               Fixar no Monitor {monitorDoPouso + 1}
             </button>
           </Linha>
@@ -490,7 +496,7 @@ export function Configuracoes({
               })),
             ]}
             valor={cfg.OverlayMonitor < telas.length ? cfg.OverlayMonitor : -1}
-            aoEscolher={(OverlayMonitor) => gravar({ OverlayMonitor })}
+            aoEscolher={escolherMonitor}
           />
         </Linha>
         <div className="previa" aria-hidden="true">
@@ -513,7 +519,7 @@ export function Configuracoes({
             max={200}
             passo={5}
             valor={Math.round(cfg.OverlayScale * 100)}
-            aoArrastar={(v) => setEscala(v / 100)}
+            aoArrastar={(v) => setEscala(v / 100 === cfg.OverlayScale ? null : v / 100)}
             aoMudar={(v) => {
               setEscala(null);
               gravar({ OverlayScale: v / 100 });
@@ -530,7 +536,7 @@ export function Configuracoes({
             max={100}
             passo={5}
             valor={Math.round(cfg.OverlayOpacity * 100)}
-            aoArrastar={(v) => setOpacidade(v / 100)}
+            aoArrastar={(v) => setOpacidade(v / 100 === cfg.OverlayOpacity ? null : v / 100)}
             aoMudar={(v) => {
               setOpacidade(null);
               gravar({ OverlayOpacity: v / 100 });
