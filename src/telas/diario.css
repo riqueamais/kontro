@@ -12,15 +12,16 @@ body[data-janela="principal"] .diario-cabeca .diario-titulo {
 
 body[data-janela="principal"] .diario-grade {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: var(--space-5);
   align-items: start;
 }
 
 body[data-janela="principal"] .diario-numero {
   font-family: var(--font-display);
-  font-size: 42px;
+  font-size: var(--fs-display);
   font-weight: 600;
+  line-height: 1.15;
   letter-spacing: -0.5px;
 }
 
@@ -31,7 +32,7 @@ body[data-janela="principal"] .diario-numero.apagado {
 body[data-janela="principal"] .diario-numeros {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-3);
+  gap: var(--space-2) var(--space-5);
   margin-top: var(--space-4);
   padding: var(--space-3);
   background: var(--ink);
@@ -131,6 +132,10 @@ body[data-janela="principal"] .mapa .celula.critica {
   background: var(--red);
 }
 
+body[data-janela="principal"] .mapa .celula.sem-leitura {
+  background: var(--gray);
+}
+
 body[data-janela="principal"] .mapa .celula.vazia {
   background: transparent;
   border: 1px solid var(--stroke);
@@ -164,16 +169,36 @@ body[data-janela="principal"] .mapa .celula.hoje {
 }
 
 body[data-janela="principal"] .mapa-rodape {
+  grid-column: 1 / -1;
+  font-size: var(--fs-caption);
+}
+
+body[data-janela="principal"] .mapa-legenda {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
-  min-height: 42px;
-  margin-top: var(--space-3);
+  gap: var(--space-1) var(--space-4);
+  color: var(--text-secondary);
 }
 
 body[data-janela="principal"] .mapa-leitura {
-  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-1);
+  height: 56px;
+  margin-top: var(--space-3);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-field);
+  background: var(--ink);
+}
+
+body[data-janela="principal"] .mapa-leitura-dia,
+body[data-janela="principal"] .mapa-leitura-resto {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 body[data-janela="principal"] .mapa-leitura-dia {
@@ -181,9 +206,7 @@ body[data-janela="principal"] .mapa-leitura-dia {
   color: var(--text-primary);
 }
 
-body[data-janela="principal"] .mapa-leitura-resto,
-body[data-janela="principal"] .mapa-cores {
-  font-size: var(--fs-caption);
+body[data-janela="principal"] .mapa-leitura-resto {
   color: var(--text-secondary);
 }
 
@@ -191,7 +214,14 @@ body[data-janela="principal"] .mapa-cores {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1) var(--space-2);
+  gap: var(--space-1) var(--space-3);
+}
+
+body[data-janela="principal"] .mapa-cores .par {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  white-space: nowrap;
 }
 
 body[data-janela="principal"] .mapa-cores .ponto {
@@ -243,16 +273,16 @@ body[data-janela="principal"] .mapa-escala .degrau.n3 {
 }
 
 body[data-janela="principal"] .ranking {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) clamp(64px, 14vw, 120px) auto auto;
   gap: var(--space-3);
 }
 
 body[data-janela="principal"] .faminto {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) 120px auto auto;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
-  gap: var(--space-3);
   font-size: var(--fs-body);
 }
 
@@ -333,5 +363,20 @@ body[data-janela="principal"] .exportar-aviso.falhou {
   body[data-janela="principal"] .mapa .celula {
     forced-color-adjust: none;
     border: 1px solid CanvasText;
+  }
+  body[data-janela="principal"] .mapa .celula[aria-pressed="true"] {
+    outline: 3px solid Highlight;
+  }
+  body[data-janela="principal"] .mapa-cores .ponto,
+  body[data-janela="principal"] .mapa-escala .degrau {
+    forced-color-adjust: none;
+  }
+  body[data-janela="principal"] .faminto-barra {
+    border: 1px solid CanvasText;
+  }
+  body[data-janela="principal"] .faminto-barra span,
+  body[data-janela="principal"] .medicao span.feita {
+    forced-color-adjust: none;
+    background: Highlight;
   }
 }
