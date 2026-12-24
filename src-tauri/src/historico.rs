@@ -175,7 +175,11 @@ impl History {
         let entender = |texto: &str| Self::de_texto(texto, tempo::agora());
         let lida = match caminhos::carregar(ARQUIVO, entender) {
             Carga::Ilegivel => match caminhos::carregar(RESERVA, entender) {
-                Carga::Pronta(reserva) => Carga::Pronta(History { sujo: true, ..reserva }),
+                Carga::Pronta(reserva) => {
+                    let mut recuperado = History { sujo: true, ..reserva };
+                    recuperado.salvar();
+                    Carga::Pronta(recuperado)
+                }
                 outra => outra,
             },
             outra => outra,
@@ -338,6 +342,16 @@ impl History {
         if self.por_controle.remove(chave).is_some() {
             self.sujo = true;
             self.salvar();
+            self.renovar_reserva();
+        }
+    }
+
+    fn renovar_reserva(&self) {
+        if self.sujo {
+            return;
+        }
+        if let Some(texto) = self.em_texto() {
+            let _ = caminhos::gravar(RESERVA, &texto);
         }
     }
 
