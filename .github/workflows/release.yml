@@ -18,9 +18,12 @@ on:
 permissions:
   contents: read
 
+# Na main uma versao espera a anterior terminar. Na develop o run inteiro nao pode ser
+# cancelado, ou o corte cairia no meio da publicacao: la quem cancela e cada job, e so os
+# que ainda nao publicaram nada.
 concurrency:
-  group: release-${{ github.ref_name }}
-  cancel-in-progress: ${{ github.ref_name == 'develop' }}
+  group: ${{ github.ref_name == 'main' && 'release-main' || format('release-{0}', github.run_id) }}
+  cancel-in-progress: false
 
 jobs:
   decidir:
@@ -36,7 +39,7 @@ jobs:
       anterior: ${{ steps.ver.outputs.anterior }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Decidir canal e versao
         id: ver
@@ -63,7 +66,19 @@ jobs:
             Write-Error "Nao deu para listar as releases publicadas."
             exit 1
           }
-          $ultima = $publicadas |
+
+          # Publicar pela pipeline cria uma tag leve; a anotada e a nota escrita a mao
+          # antes do merge. Tag leve sem release e um numero que ja saiu e teve a release
+          # apagada: conta como usado, ou a beta voltaria para tras e a main soltaria o
+          # mesmo numero de novo, que quem ja o instalou nunca receberia.
+          $tags = @(git ls-remote --tags origin "refs/tags/v*" | ForEach-Object { ($_ -split "refs/tags/")[1] })
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Nao deu para listar as tags."
+            exit 1
+          }
+          $usadas = @($tags | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' -and $tags -notcontains ($_ + '^{}') })
+
+          $ultima = @($publicadas) + $usadas |
             Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } |
             ForEach-Object { [version]($_.Substring(1)) } |
             Sort-Object -Descending |
@@ -77,8 +92,12 @@ jobs:
               "pular=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
               exit 0
             }
+            if ($usadas -contains "v$base") {
+              Write-Error "A v$base ja saiu uma vez e a release foi apagada. Numero nao se reutiliza: suba a versao."
+              exit 1
+            }
             if ($ultima -and [version]$base -lt $ultima) {
-              Write-Error "A v$base e anterior a v$ultima, que ja esta publicada."
+              Write-Error "A v$base e anterior a v$ultima, que ja foi publicada."
               exit 1
             }
             $versao = $base
@@ -109,26 +128,34 @@ jobs:
     if: needs.decidir.outputs.pular == 'false'
     permissions:
       contents: read
+    concurrency:
+      group: release-verificar-${{ github.ref_name }}
+      cancel-in-progress: ${{ github.ref_name == 'develop' }}
     uses: ./.github/workflows/verificar.yml
 
   empacotar:
     needs: decidir
     if: needs.decidir.outputs.pular == 'false'
     runs-on: windows-latest
+    concurrency:
+      group: release-empacotar-${{ github.ref_name }}
+      cancel-in-progress: ${{ github.ref_name == 'develop' }}
     env:
       VERSAO: ${{ needs.decidir.outputs.version }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "20"
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master de 10/12/2026
+        with:
+          toolchain: stable
 
-      - uses: swatinem/rust-cache@v2
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri -> target
 
@@ -196,29 +223,132 @@ jobs:
       - name: Instalar dependencias do front
         run: npm ci
 
-      - name: Empacotar
+      # Compilar roda codigo de terceiros: o Vite, os build scripts e as proc macros. A
+      # chave que assina as atualizacoes so aparece no passo seguinte, que pega o exe
+      # pronto e monta o instalador.
+      - name: Compilar
+        run: npx tauri build --no-bundle
+
+      - name: Empacotar e assinar
         env:
           # Assinar e o que permite ao app confiar no pacote que ele mesmo baixa. Sem
           # isto o updater recusa a atualizacao, e com razao.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npx tauri build
+        run: npx tauri bundle
 
       - name: Listar o que saiu
         shell: pwsh
         run: Get-ChildItem src-tauri/target/release/bundle -Recurse -File | Select-Object Name, Length | Format-Table -AutoSize
 
       - name: Guardar o instalador como artefato
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: kontro-${{ needs.decidir.outputs.version }}
           path: src-tauri/target/release/bundle/
           if-no-files-found: error
           retention-days: 7
 
-  publicar:
-    needs: [decidir, verificar, empacotar]
+  # O pacote que vai sair, experimentado numa maquina limpa e sem permissao de escrita. Um
+  # app que nao abre tambem nao consegue buscar a propria correcao.
+  experimentar:
+    needs: [decidir, empacotar]
     runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      VERSAO: ${{ needs.decidir.outputs.version }}
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Baixar o instalador assinado
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kontro-${{ needs.decidir.outputs.version }}
+          path: src-tauri/target/release/bundle/
+
+      - name: Conferir a assinatura com a chave que o app carrega
+        shell: pwsh
+        run: |
+          # O verificador e a minisign-verify, a mesma crate que o atualizador usa para
+          # aceitar ou recusar o pacote na maquina da pessoa.
+          $instaladores = @(Get-ChildItem src-tauri/target/release/bundle -Recurse -Filter *-setup.exe)
+          if ($instaladores.Count -ne 1) {
+            Write-Error "Esperava um instalador no pacote e achei $($instaladores.Count)."
+            exit 1
+          }
+          $instalador = $instaladores[0].FullName
+
+          $pasta = Join-Path $env:RUNNER_TEMP "assinatura"
+          New-Item -ItemType Directory -Force $pasta | Out-Null
+          $chave = Join-Path $pasta "chave.pub"
+          $assinatura = Join-Path $pasta "pacote.minisig"
+          $conf = Get-Content src-tauri/tauri.conf.json -Raw -Encoding utf8 | ConvertFrom-Json
+          [System.IO.File]::WriteAllBytes($chave, [Convert]::FromBase64String($conf.plugins.updater.pubkey))
+          [System.IO.File]::WriteAllBytes($assinatura, [Convert]::FromBase64String((Get-Content "$instalador.sig" -Raw).Trim()))
+
+          cargo run --quiet --locked --manifest-path .github/conferir-assinatura/Cargo.toml --target-dir "$pasta/target" -- $chave $assinatura $instalador
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "A assinatura nao confere com a chave publica do tauri.conf.json -- o app recusaria a atualizacao."
+            exit 1
+          }
+
+      - name: Instalar em silencio
+        shell: pwsh
+        run: |
+          $instalador = (Get-ChildItem src-tauri/target/release/bundle -Recurse -Filter *-setup.exe | Select-Object -First 1).FullName
+          $processo = Start-Process $instalador -ArgumentList "/S" -Wait -PassThru
+          if ($processo.ExitCode -ne 0) {
+            Write-Error "O instalador saiu com o codigo $($processo.ExitCode)."
+            exit 1
+          }
+
+          $exe = Join-Path $env:LOCALAPPDATA "Kontro/kontro.exe"
+          if (-not (Test-Path $exe)) {
+            Write-Error "O instalador terminou e o $exe nao existe."
+            exit 1
+          }
+          $instalada = (Get-Item $exe).VersionInfo.ProductVersion
+          Write-Host "esperada=$env:VERSAO  instalada=$instalada"
+          if ($instalada -ne $env:VERSAO) {
+            Write-Error "O exe instalado diz ser a versao '$instalada'."
+            exit 1
+          }
+
+      - name: Abrir o que foi instalado
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA "Kontro/kontro.exe"
+
+          # O --diagnose sai com 0 mesmo quando falha, entao quem responde e o arquivo.
+          $relatorio = Join-Path $env:RUNNER_TEMP "diagnostico.txt"
+          Start-Process $exe -ArgumentList "--diagnose", "`"$relatorio`"" -Wait
+          if (-not (Test-Path $relatorio) -or (Get-Item $relatorio).Length -eq 0) {
+            Write-Error "O --diagnose nao escreveu o relatorio."
+            exit 1
+          }
+          Get-Content $relatorio -Encoding utf8
+
+          # Ele volta antes de criar o Tauri e as janelas, entao nao basta: a subida de
+          # verdade e a que precisa continuar de pe.
+          $inicio = Get-Date
+          $app = Start-Process $exe -ArgumentList "--minimizado" -PassThru
+          $null = $app.Handle
+          if ($app.WaitForExit(15000)) {
+            Get-WinEvent -FilterHashtable @{ LogName = "Application"; Level = 2; StartTime = $inicio } -ErrorAction SilentlyContinue |
+              ForEach-Object { Write-Host $_.Message }
+            Write-Error "O Kontro caiu ao abrir, com o codigo $($app.ExitCode)."
+            exit 1
+          }
+          Write-Host "O Kontro abriu e seguiu de pe por 15 segundos."
+          Stop-Process -Id $app.Id -Force
+
+  publicar:
+    needs: [decidir, verificar, empacotar, experimentar]
+    runs-on: windows-latest
+    concurrency:
+      group: release-publicar-${{ github.ref_name }}
+      cancel-in-progress: false
     permissions:
       contents: write
     env:
@@ -226,14 +356,51 @@ jobs:
       CANAL: ${{ needs.decidir.outputs.canal }}
       TAG: ${{ needs.decidir.outputs.tag }}
       ANTERIOR: ${{ needs.decidir.outputs.anterior }}
+      MANIFESTO_PUBLICO: https://github.com/${{ github.repository }}/releases/${{ needs.decidir.outputs.canal == 'estavel' && 'latest/download/latest.json' || 'download/beta/beta.json' }}
 
     steps:
-      - uses: actions/checkout@v4
+      # Dois runs da develop podem chegar aqui fora de ordem, e reexecutar um run antigo
+      # repete o numero antigo. Quem manda e o que esta publico: versao mais velha nao sai.
+      # A mesma versao passa, para um run que caiu no meio poder terminar.
+      - name: Recusar versao mais velha que a publica
+        shell: pwsh
+        run: |
+          function Ordem([string]$versao) {
+            if ($versao -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$') {
+              Write-Error "Nao sei comparar a versao '$versao'."
+              exit 1
+            }
+            $beta = if ($Matches[4]) { [int]$Matches[4] } else { [int]::MaxValue }
+            [version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], $beta)
+          }
+
+          $codigo = curl.exe --silent --show-error --location --retry 5 --output publico.json --write-out "%{http_code}" $env:MANIFESTO_PUBLICO
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Nao deu para ler $env:MANIFESTO_PUBLICO."
+            exit 1
+          }
+          if ($codigo -eq "404") {
+            Write-Host "Nada publicado neste canal ainda."
+            exit 0
+          }
+          if ($codigo -ne "200") {
+            Write-Error "$env:MANIFESTO_PUBLICO respondeu $codigo."
+            exit 1
+          }
+
+          $publica = (Get-Content publico.json -Raw -Encoding utf8 | ConvertFrom-Json).version
+          Write-Host "publica=$publica  nova=$env:VERSAO"
+          if ((Ordem $env:VERSAO) -lt (Ordem $publica)) {
+            Write-Error "A $env:VERSAO e mais velha que a $publica, que ja esta publica. Nada foi publicado."
+            exit 1
+          }
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
       - name: Baixar o instalador assinado
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: kontro-${{ needs.decidir.outputs.version }}
           path: src-tauri/target/release/bundle/
@@ -259,7 +426,7 @@ jobs:
             $anterior = $env:ANTERIOR
             $faixa = if ($anterior) { "$anterior..HEAD" } else { "HEAD" }
             $assuntos = git log $faixa --no-merges --format='%s' |
-              Where-Object { $_ -and $_ -notmatch '^Versao \d' }
+              Where-Object { $_ -and $_ -notmatch '^(Versao \d|Dependencias: )' }
             $linhas = @()
             if ($canal -eq "beta") {
               $linhas += "Versao beta, publicada a partir da develop antes da versao final."
@@ -323,12 +490,10 @@ jobs:
               --notes-file notas.md
           } else {
             # A tag `beta` anda junto com a develop e a release e atualizada por cima,
-            # nunca apagada: um push novo na develop cancela este run a qualquer
-            # momento, e apagar antes de recriar deixava o canal sem beta.json se o
-            # corte caisse no meio. Instalador novo sobe primeiro, manifesto depois, e
-            # o velho so sai no fim: em qualquer ponto de corte o beta.json aponta
-            # para um instalador que existe.
-            $antigos = @(gh release view $tag --json assets --jq '.assets[].name' 2>$null)
+            # nunca apagada: apagar antes de recriar deixava o canal sem beta.json se algo
+            # falhasse no meio. Instalador novo sobe primeiro, manifesto depois, e o velho
+            # so sai no fim, com o manifesto publico ja conferido.
+            $null = gh release view $tag --json tagName 2>$null
             if ($LASTEXITCODE -ne 0) {
               git push origin ":refs/tags/$tag" 2>$null
               gh release create $tag $arquivos `
@@ -343,15 +508,70 @@ jobs:
             $pacote = @($arquivos | Where-Object { $_ -ne $manifesto })
             gh release upload $tag $pacote --clobber
             if ($LASTEXITCODE -ne 0) { exit 1 }
-            gh release upload $tag $manifesto --clobber
-            if ($LASTEXITCODE -ne 0) { exit 1 }
+
+            # O --clobber apaga o arquivo antes de mandar o novo, e se o envio falhar o
+            # canal fica sem beta.json: o app leria o 404 como "voce esta em dia". Por
+            # isso o manifesto insiste.
+            $enviado = $false
+            foreach ($tentativa in 1..5) {
+              gh release upload $tag $manifesto --clobber
+              if ($LASTEXITCODE -eq 0) {
+                $enviado = $true
+                break
+              }
+              Write-Host "O envio do manifesto falhou na tentativa $tentativa."
+              Start-Sleep -Seconds (5 * $tentativa)
+            }
+            if (-not $enviado) {
+              Write-Error "O $manifestoNome nao subiu e o canal pode estar sem ele. Reexecute os jobs que falharam."
+              exit 1
+            }
 
             git push --force origin "${{ github.sha }}:refs/tags/$tag"
             gh release edit $tag --prerelease --title "Kontro $v" --notes-file notas.md
             if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
 
-            $novos = @($arquivos | ForEach-Object { Split-Path $_ -Leaf })
-            foreach ($nome in $antigos | Where-Object { $novos -notcontains $_ }) {
-              gh release delete-asset $tag $nome --yes
+      - name: Conferir o que ficou publico
+        shell: pwsh
+        run: |
+          # O mesmo endereco que o app consulta. O GitHub pode levar alguns segundos para
+          # servir o arquivo novo.
+          $instalador = Get-ChildItem src-tauri/target/release/bundle -Recurse -Filter *-setup.exe | Select-Object -First 1
+          $assinatura = (Get-Content "$($instalador.FullName).sig" -Raw).Trim()
+          $url = "https://github.com/${{ github.repository }}/releases/download/$env:TAG/$($instalador.Name)"
+
+          foreach ($tentativa in 1..10) {
+            $codigo = curl.exe --silent --show-error --location --output publico.json --write-out "%{http_code}" $env:MANIFESTO_PUBLICO
+            if ($LASTEXITCODE -eq 0 -and $codigo -eq "200") {
+              $publico = Get-Content publico.json -Raw -Encoding utf8 | ConvertFrom-Json
+              $pacote = $publico.platforms.'windows-x86_64'
+              if ($publico.version -eq $env:VERSAO -and $pacote.url -eq $url -and $pacote.signature -eq $assinatura) {
+                $codigo = curl.exe --silent --show-error --location --head --output NUL --write-out "%{http_code}" $url
+                if ($LASTEXITCODE -eq 0 -and $codigo -eq "200") {
+                  Write-Host "$env:MANIFESTO_PUBLICO oferece a $env:VERSAO, e o instalador responde."
+                  exit 0
+                }
+              }
             }
+            Write-Host "Tentativa ${tentativa}: ainda nao e a $env:VERSAO (HTTP $codigo)."
+            Start-Sleep -Seconds 10
+          }
+          Write-Error "$env:MANIFESTO_PUBLICO nao oferece a $env:VERSAO depois de publicar."
+          exit 1
+
+      - name: Tirar os instaladores das betas anteriores
+        if: needs.decidir.outputs.canal == 'beta'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $novos = @(Get-ChildItem src-tauri/target/release/bundle -Recurse -File -Include *.exe, *.msi, *.sig | ForEach-Object { $_.Name }) + "beta.json"
+          $anexados = @(gh release view $env:TAG --json assets --jq '.assets[].name')
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Nao deu para listar os arquivos da release $env:TAG."
+            exit 1
+          }
+          foreach ($nome in $anexados | Where-Object { $novos -notcontains $_ }) {
+            gh release delete-asset $env:TAG $nome --yes
           }
