@@ -9,6 +9,16 @@ descrevem estado medido — quando não há medida, não há efeito.
 
 ## Situação
 
+**Revisão completa (Parte 3, T130 a T140) entregue nesta branch, sem aparelho para provar
+tudo.** O app foi aberto de verdade com uma cópia de dados reais: as quatro janelas sobem, as
+opções novas gravam e a saída guarda o histórico. O que só um controle responde está em
+"O que falta provar", no fim da Parte 3. Desvios que ficaram: na T133 a leitura do Bluetooth
+continua na thread do ciclo, com um vínculo por vez, porque separar exige medir com dois
+controles; na T135 a leitura é só escuta, então Flydigi, GameSir e Shield ficam de fora; na
+T138 a fileira de seções das Configurações só ganha fundo quando o conteúdo rola por baixo,
+porque com o Mica o fundo fixo aparecia como faixa escura; na T140 o `auditar` nasce vermelho
+pelos avisos da `zip`, que vem do atualizador e só tem correção numa versão incompatível.
+
 **Remodelação desktop em validação.** A proposta e os critérios por superfície estão
 em [PLANO-UI-UX.md](PLANO-UI-UX.md). A janela usa navegação lateral compacta,
 paleta de referência do Kontro e grupos de configurações. O painel da bandeja
@@ -1814,6 +1824,119 @@ O texto do passo ao vivo diz "Perto de um canto ou do meio ela encaixa sozinha" 
 
 ---
 
+# Parte 3 · Confiança no que o app diz
+
+Saiu de uma revisão do código inteiro, com 72 achados conferidos por quem não os escreveu. O
+fio que une: o app afirmava coisas que não tinha medido. A causa de cada defeito está no
+`TAREFAS.md`, da 40 em diante.
+
+## T130. Nenhum arquivo de dados se perde em silêncio
+
+**Onde:** `caminhos.rs`, `historico.rs`, `conhecidos.rs`, `configuracoes.rs`.
+
+Gravar em temporário, forçar o disco e renomear. Arquivo ilegível vira `.invalido` e não é
+sobrescrito; o histórico tem reserva diária, `history.json.bak`.
+
+**Pronto quando:** cortar o `history.json` ao meio e abrir o app traz a série de volta.
+
+## T131. Suspensão, relógio e carga no cabo não contam como uso
+
+**Onde:** `monitor.rs`, `historico.rs`.
+
+O ciclo compara o relógio com o da volta anterior. Salto para a frente fecha a sessão na hora
+em que o app parou; para trás, vence os prazos. Projeção exige duas quedas.
+
+**Pronto quando:** dormir o PC com o controle ligado não estica a sessão.
+
+## T132. Cada controle avisa por si, e o limiar é um só
+
+**Onde:** `orquestra.rs`, `modelo.rs`, `estado.ts`.
+
+Memória de aviso por controle, com fila para a caixa. Carga igual ao limiar já está na faixa,
+no aviso, na cor, no texto e no Diário.
+
+**Pronto quando:** dois controles baixos no mesmo ciclo geram dois avisos, e em 20% exatos
+tudo diz "carga baixa".
+
+## T133. A via diz só o que foi confirmado
+
+**Onde:** `monitor.rs`, `descoberta.rs`, `gatt.rs`, `vigia.rs`.
+
+Bluetooth clássico deixa de aparecer no cabo. A carga de um controle nunca passa para outro.
+Vínculo calado é relido ou refeito.
+
+**Pronto quando:** um DualSense por Bluetooth aparece como Bluetooth.
+
+## T134. Avisar por tempo restante e fixar o controle da bandeja
+
+**Onde:** `configuracoes.rs`, `orquestra.rs`, `Configuracoes.tsx`, `ListaDeControles.tsx`.
+
+`WarnMinutes` (0 desliga) e `PinnedController` (vazio deixa o app escolher).
+
+**Pronto quando:** o aviso "Falta pouco" sai uma vez por descarga, e o fixado fica na bandeja
+enquanto estiver ligado.
+
+## T135. Carga pelo receptor, escutando o relatório
+
+**Onde:** `dispositivo/receptores/`, `diagnostico.rs`, `Resumo.tsx`.
+
+8BitDo, PlayStation, Switch Pro e HORI Steam mandam a carga no relatório de botões. O app só
+escuta. Sem leitura, o Resumo diz por quê e indica o site do fabricante; nada é baixado.
+
+**Pronto quando:** controle desconhecido aparece como "ligado por USB", nunca "no cabo" por
+palpite.
+
+## T136. A pílula volta sozinha, e as janelas não travam
+
+**Onde:** `atalho.rs`, `janelas.rs`, `lib.rs`.
+
+Esconder pelo atalho vale para o jogo aberto. Diagnóstico fora da thread da interface.
+Maximizada reabre maximizada.
+
+**Pronto quando:** esconder a pílula num jogo não a esconde no próximo.
+
+## T137. Notificações levam ao lugar certo, e a versão nova não some
+
+**Onde:** `avisos.rs`, `atualizacao.rs`, `lib.rs`.
+
+Clique abre a aba do assunto. A versão encontrada sobrevive ao reinício. Antes de instalar, a
+assinatura é conferida e o histórico, gravado.
+
+**Pronto quando:** "Atualizar agora" clicado duas vezes instala uma vez.
+
+## T138. As telas dizem o que foi medido e cabem na janela
+
+**Onde:** `src/telas`, `src/componentes`.
+
+Sessão dividida na meia-noite local, "menor carga" no lugar de "terminou em", dica do gráfico
+dentro dele, "Esquecer" avisando que apaga o histórico, listas legíveis no Narrador e alto
+contraste completo.
+
+**Pronto quando:** em 720x520 nenhuma tela tem rolagem horizontal.
+
+## T139. A publicação é conferida antes de chegar em alguém
+
+**Onde:** `.github/workflows/release.yml`, `.github/conferir-assinatura`.
+
+O pacote é instalado e aberto numa máquina limpa antes de publicar. A beta nunca volta para
+trás e o manifesto é conferido depois de subir.
+
+**Pronto quando:** reexecutar um run antigo não troca a beta atual.
+
+## T140. Dependências atualizadas e auditadas
+
+**Onde:** `Cargo.lock`, `package-lock.json`, `auditar.yml`, `dependabot.yml`.
+
+**Pronto quando:** `npm audit` zera e o `auditar` só lista o que não tem correção compatível.
+
+## O que falta provar
+
+- Leitura por receptor em qualquer aparelho, e DualSense e DualShock 4 por Bluetooth.
+- Suspender com o controle ligado, e dois controles ao mesmo tempo.
+- Clique na notificação, atualização assinada e a primeira execução da release nova no GitHub.
+
+---
+
 # Ordem
 
     T1 -> T2 -> T3 -> T4 -> T5        material e luz, na ordem de retorno
@@ -1837,6 +1960,7 @@ O texto do passo ao vivo diz "Perto de um canto ou do meio ela encaixa sozinha" 
     T110 -> T114                      painel e moldura da janela
     T115 -> T121                      diário
     T122 -> T129                      primeira abertura
+    T130 -> T140                      revisão completa
 
 T1 e T6 são independentes: dá para tocar o visual e a detecção em paralelo. Tudo de T11 para
 frente precisa de duas semanas de dados gravados com jogo para ser visto de verdade — vale
