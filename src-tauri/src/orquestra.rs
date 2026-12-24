@@ -75,7 +75,7 @@ enum Transicao {
 }
 
 pub struct Orquestrador {
-    aberto_em: Instant,
+    aberto_em: Option<Instant>,
     vias: HashMap<String, Ligacao>,
     conexoes_a_avisar: HashMap<String, Instant>,
     fila: VecDeque<(String, AvisoDeLigacao)>,
@@ -87,7 +87,7 @@ pub struct Orquestrador {
 impl Orquestrador {
     pub fn novo() -> Self {
         Orquestrador {
-            aberto_em: Instant::now(),
+            aberto_em: None,
             vias: HashMap::new(),
             conexoes_a_avisar: HashMap::new(),
             fila: VecDeque::new(),
@@ -230,6 +230,7 @@ impl Orquestrador {
     }
 
     fn ligacao(&mut self, estado: &EstadoDoControle, cfg: &Settings) {
+        let abrindo = na_abertura(&mut self.aberto_em, Instant::now());
         let chave = &estado.chave;
         let agora = Ligacao::de(estado);
         let antes = self.vias.insert(chave.clone(), agora).unwrap_or(DESLIGADO);
@@ -239,7 +240,7 @@ impl Orquestrador {
             return;
         }
 
-        if self.aberto_em.elapsed() >= CARENCIA_DA_ABERTURA {
+        if !abrindo {
             match transicao(antes, agora) {
                 Transicao::Nenhuma => {}
                 Transicao::EsperarACarga => {
@@ -338,6 +339,10 @@ fn transicao(antes: Ligacao, depois: Ligacao) -> Transicao {
         (Via::Desligado, _) => Transicao::EsperarACarga,
         _ => Transicao::Avisar(AvisoDeLigacao::TrocouDeVia),
     }
+}
+
+fn na_abertura(primeira: &mut Option<Instant>, agora: Instant) -> bool {
+    agora.duration_since(*primeira.get_or_insert(agora)) < CARENCIA_DA_ABERTURA
 }
 
 fn espera_pela_carga(via: Via) -> Duration {
@@ -450,6 +455,15 @@ mod testes {
     }
 
     use AvisoDeCarga::{Limiar, Tempo};
+
+    #[test]
+    fn a_carencia_conta_da_primeira_observacao_e_nao_da_abertura() {
+        let mut primeira = None;
+        let depois_de_um_ciclo_lento = Instant::now() + Duration::from_secs(30);
+        assert!(na_abertura(&mut primeira, depois_de_um_ciclo_lento));
+        assert!(na_abertura(&mut primeira, depois_de_um_ciclo_lento + Duration::from_secs(5)));
+        assert!(!na_abertura(&mut primeira, depois_de_um_ciclo_lento + CARENCIA_DA_ABERTURA));
+    }
 
     #[test]
     fn uma_queda_que_cruza_os_dois_limiares_avisa_uma_vez_so() {
