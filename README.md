@@ -115,8 +115,9 @@ controle com 77% de carga real, ela reportava 100%.
 Por isso, no cabo, o Kontro mostra a **última leitura conhecida, com a hora e a data** em
 vez de inventar um número. Mostrar nada é melhor que mostrar errado — e uma leitura de
 outro dia diz na tela que é de outro dia. Os modelos das tabelas acima continuam informando a
-carga no cabo, e nesses o número aparece. A exceção são os GameSir que, carregando, não mandam
-número: neles também fica a última leitura.
+carga no cabo, e nesses o número aparece. As exceções são os GameSir que, carregando, não mandam
+número, e o 8BitDo Ultimate 2 em modo X, que o Kontro só pergunta no receptor: neles também
+fica a última leitura.
 
 ## Instalação
 
