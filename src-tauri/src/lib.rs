@@ -1258,28 +1258,34 @@ async fn instalar_atualizacao(
 }
 
 #[tauri::command]
-fn salvar_diagnostico(compartilhado: tauri::State<Arc<Compartilhado>>) -> Result<String, String> {
+async fn salvar_diagnostico(
+    compartilhado: tauri::State<'_, Arc<Compartilhado>>,
+) -> Result<String, String> {
     let destino = caminhos::arquivo("diagnostico.txt");
     let estados = compartilhado.todos.lock().unwrap().clone();
     let principal = compartilhado.estado.lock().unwrap().chave.clone();
     let sessoes = compartilhado.sessoes.lock().unwrap().clone();
     let pilula = compartilhado.pilula.get().copied();
 
-    caminhos::garantir_dir();
-    diagnostico::escrever(
-        &destino.to_string_lossy(),
-        Some(diagnostico::AoVivo {
-            principal: &principal,
-            estados: &estados,
-            sessoes: &sessoes,
-            pilula,
-        }),
-    )
-    .map_err(|e| e.to_string())?;
+    let coleta = move || {
+        dispositivo::iniciar_apartamento();
+        caminhos::garantir_dir();
+        diagnostico::escrever(
+            &destino.to_string_lossy(),
+            Some(diagnostico::AoVivo {
+                principal: &principal,
+                estados: &estados,
+                sessoes: &sessoes,
+                pilula,
+            }),
+        )
+        .map_err(|e| e.to_string())?;
 
-    let _ = std::process::Command::new("explorer").arg("/select,").arg(&destino).spawn();
+        let _ = std::process::Command::new("explorer").arg("/select,").arg(&destino).spawn();
 
-    Ok(destino.to_string_lossy().to_string())
+        Ok(destino.to_string_lossy().to_string())
+    };
+    tauri::async_runtime::spawn_blocking(coleta).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
