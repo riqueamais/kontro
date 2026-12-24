@@ -511,7 +511,7 @@ fn avisar_que_fica_na_bandeja(app: &AppHandle) {
 }
 
 #[tauri::command]
-fn mostrar_snap_layouts() {
+fn mostrar_snap_layouts(app: AppHandle) {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
         VK_LWIN,
@@ -528,6 +528,11 @@ fn mostrar_snap_layouts() {
         },
     };
     let z = VIRTUAL_KEY(u16::from(b'Z'));
+    let principal = app.get_webview_window(janelas::PRINCIPAL).and_then(|j| janelas::hwnd_de(&j));
+    if !sistema::tem_material() || !principal.is_some_and(tela::em_primeiro_plano) {
+        return;
+    }
+
     let sequencia = [tecla(VK_LWIN, false), tecla(z, false), tecla(z, true), tecla(VK_LWIN, true)];
     unsafe {
         SendInput(&sequencia, std::mem::size_of::<INPUT>() as i32);

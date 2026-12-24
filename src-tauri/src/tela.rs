@@ -90,6 +90,16 @@ pub fn centro_da_janela_em_foco() -> Option<(f64, f64)> {
     }
 }
 
+pub fn em_primeiro_plano(janela: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    e_a_da_frente(janela, unsafe { GetForegroundWindow() })
+}
+
+fn e_a_da_frente(janela: HWND, da_frente: HWND) -> bool {
+    !janela.is_invalid() && janela == da_frente
+}
+
 pub fn retangulo(janela: HWND) -> Option<RECT> {
     let mut area = RECT::default();
     unsafe { GetWindowRect(janela, &mut area).ok()? };
@@ -185,6 +195,15 @@ mod testes {
         for estado in [QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_APP, QUNS_QUIET_TIME] {
             assert_eq!(Tela::de(estado).bruto(), estado.0);
         }
+    }
+
+    #[test]
+    fn so_a_propria_janela_conta_como_estar_na_frente() {
+        let janela = HWND(8 as *mut core::ffi::c_void);
+        let outra = HWND(16 as *mut core::ffi::c_void);
+        assert!(e_a_da_frente(janela, janela));
+        assert!(!e_a_da_frente(janela, outra));
+        assert!(!e_a_da_frente(HWND::default(), HWND::default()));
     }
 
     #[test]
