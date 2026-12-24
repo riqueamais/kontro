@@ -158,7 +158,7 @@ fn da_nova_2(r: &[u8], no_cabo: bool) -> Result<Carga, Motivo> {
         return Err(Motivo::OutroFormato);
     }
     let bruto = *r.get(NOVA_CARGA).ok_or(Motivo::Curto)?;
-    if r.iter().all(|b| *b == 0) {
+    if !no_cabo && r.iter().all(|b| *b == 0) {
         return Err(Motivo::ControleDesligado);
     }
     if r[..NOVA_ENDERECO].iter().all(|b| *b == 0) {
@@ -180,7 +180,9 @@ fn do_estado(r: &[u8], carregando: fn(u8) -> bool, no_cabo: bool) -> Result<Carg
     }
     let bruto = *r.get(ESTADO_CARGA).ok_or(Motivo::Curto)?;
     match i32::from(bruto) {
-        0 if r[ESTADO_ALAVANCAS].iter().all(|b| *b == 0) => Err(Motivo::ControleDesligado),
+        0 if r[ESTADO_ALAVANCAS].iter().all(|b| *b == 0) => {
+            Err(if no_cabo { Motivo::OutroFormato } else { Motivo::ControleDesligado })
+        }
         0 => Err(Motivo::SemCarga),
         nivel @ 1..=100 => {
             let energia = match (carregando(r[ESTADO_ENERGIA]), nivel) {
@@ -224,6 +226,7 @@ mod testes {
     fn a_nova_2_no_cabo_nao_e_dada_como_sem_fio() {
         assert_eq!(da_nova_2(&nova(60), true), Ok(Carga::exata(60, Energia::Indefinida)));
         assert_eq!(da_nova_2(&nova(0xff), true), SEM_NUMERO);
+        assert_eq!(da_nova_2(&[0; 64], true), Err(Motivo::OutroFormato), "nao ha receptor vazio");
     }
 
     #[test]

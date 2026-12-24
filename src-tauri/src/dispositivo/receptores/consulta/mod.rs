@@ -560,9 +560,17 @@ mod testes {
     }
 
     fn percorrer_com(canais: [Option<CanalDeMentira>; 2]) -> Result<Carga, Motivo> {
+        percorrer_no(&gamesir::CYCLONE_2, 0x102a, canais)
+    }
+
+    fn percorrer_no(
+        modelo: &Modelo,
+        pid: u16,
+        canais: [Option<CanalDeMentira>; 2],
+    ) -> Result<Carga, Motivo> {
         let interfaces = [interface("0", DESTE, 0x40), interface("1", DESTE, 0x01)];
         let abrir = |i: &Interface| canais[usize::from(i.caminho == "1")].clone();
-        percorrer(&interfaces, &gamesir::CYCLONE_2, 0x102a, &|| true, abrir).exame.resultado
+        percorrer(&interfaces, modelo, pid, &|| true, abrir).exame.resultado
     }
 
     #[test]
@@ -586,5 +594,19 @@ mod testes {
         assert_eq!(percorrer_com([ocupado, vazio()]), Err(Motivo::NaoEscreveu));
         assert_eq!(percorrer_com([None, vazio()]), Err(Motivo::NaoAbriu));
         assert_eq!(percorrer_com([None, None]), Err(Motivo::NaoAbriu));
+    }
+
+    #[test]
+    fn o_canal_vazio_de_um_controle_no_cabo_nao_o_desliga() {
+        let vazio = || Some(CanalDeMentira::que_responde(estado(0, 0)));
+        let calado = || Some(CanalDeMentira::default());
+        let ocupado = || Some(CanalDeMentira { recusa: true, ..Default::default() });
+        for pid in [0x101d, 0x1053] {
+            let no_cabo = |canais| percorrer_no(&gamesir::CYCLONE_2, pid, canais);
+            assert_eq!(no_cabo([calado(), vazio()]), Err(Motivo::OutroFormato));
+            assert_eq!(no_cabo([vazio(), ocupado()]), Err(Motivo::NaoEscreveu));
+            assert_eq!(no_cabo([ocupado(), vazio()]), Err(Motivo::NaoEscreveu));
+        }
+        assert_eq!(percorrer_com([calado(), vazio()]), Err(Motivo::ControleDesligado));
     }
 }
