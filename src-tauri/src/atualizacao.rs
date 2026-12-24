@@ -60,7 +60,6 @@ pub async fn procurar(app: &AppHandle, beta: bool) -> Consulta {
                 }
             }
             Ok(None) => {}
-            Err(e) if canal == CANAL_BETA && sem_release(&e) => {}
             Err(e) => falha = Some(descrever(&e)),
         }
     }
@@ -120,10 +119,6 @@ fn mais_nova(a: &str, b: &str) -> bool {
 
 pub fn e_beta(versao: &str) -> bool {
     semver::Version::parse(versao).map(|v| !v.pre.is_empty()).unwrap_or(false)
-}
-
-fn sem_release(erro: &tauri_plugin_updater::Error) -> bool {
-    matches!(erro, tauri_plugin_updater::Error::ReleaseNotFound)
 }
 
 fn descrever(erro: &tauri_plugin_updater::Error) -> String {
