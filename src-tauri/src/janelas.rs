@@ -4,7 +4,7 @@ use tauri::{
     AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
 
 use crate::caminhos;
 use crate::configuracoes::{Settings, Theme};
@@ -419,7 +419,7 @@ fn palco(monitor: &Monitor, janela: &WebviewWindow, tela_cheia: bool) -> Option<
     let conversao = escala_do_monitor / escala_da_janela;
 
     let area = monitor.work_area();
-    let (posicao, tamanho) = if tela_cheia {
+    let (posicao, tamanho) = if tela_cheia && tela::em_foco_cobre(&limites_do(monitor)) {
         (monitor.position(), monitor.size())
     } else {
         (&area.position, &area.size)
@@ -433,6 +433,16 @@ fn palco(monitor: &Monitor, janela: &WebviewWindow, tela_cheia: bool) -> Option<
         livre_y: (tamanho.height as f64 - janela.height as f64 * conversao).max(0.0),
         folga: FOLGA_DO_ENCAIXE * escala_do_monitor,
     })
+}
+
+fn limites_do(monitor: &Monitor) -> RECT {
+    let (posicao, tamanho) = (monitor.position(), monitor.size());
+    RECT {
+        left: posicao.x,
+        top: posicao.y,
+        right: posicao.x + tamanho.width as i32,
+        bottom: posicao.y + tamanho.height as i32,
+    }
 }
 
 fn encaixar(desvio: f64, livre: f64, folga: f64) -> f64 {
@@ -572,7 +582,7 @@ pub fn assentar_painel(app: &AppHandle, icone: Option<(f64, f64)>, altura: f64) 
 }
 
 fn recuo_do_cliente(alvo: HWND) -> (i32, i32) {
-    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::ClientToScreen;
     use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 

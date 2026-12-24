@@ -1,5 +1,8 @@
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUERY_USER_NOTIFICATION_STATE, QUNS_ACCEPTS_NOTIFICATIONS,
     QUNS_APP, QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME,
@@ -88,6 +91,35 @@ pub fn centro_da_janela_em_foco() -> Option<(f64, f64)> {
         let area = retangulo(janela)?;
         Some(((area.left + area.right) as f64 / 2.0, (area.top + area.bottom) as f64 / 2.0))
     }
+}
+
+pub fn em_foco_cobre(monitor: &RECT) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    let janela = unsafe { GetForegroundWindow() };
+    if janela.is_invalid() {
+        return false;
+    }
+    match (retangulo(janela), monitor_de(janela)) {
+        (Some(area), Some(dela)) => dela == *monitor && cobre_o_monitor(&area, monitor),
+        _ => false,
+    }
+}
+
+fn monitor_de(janela: HWND) -> Option<RECT> {
+    let mut info =
+        MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        let monitor = MonitorFromWindow(janela, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info).as_bool().then_some(info.rcMonitor)
+    }
+}
+
+pub fn cobre_o_monitor(janela: &RECT, monitor: &RECT) -> bool {
+    janela.left <= monitor.left
+        && janela.top <= monitor.top
+        && janela.right >= monitor.right
+        && janela.bottom >= monitor.bottom
 }
 
 pub fn em_primeiro_plano(janela: HWND) -> bool {
@@ -204,6 +236,15 @@ mod testes {
         assert!(e_a_da_frente(janela, janela));
         assert!(!e_a_da_frente(janela, outra));
         assert!(!e_a_da_frente(HWND::default(), HWND::default()));
+    }
+
+    #[test]
+    fn a_janela_so_cobre_o_monitor_quando_passa_das_quatro_bordas() {
+        let monitor = caixa(0, 0, 1920, 1080);
+        assert!(cobre_o_monitor(&caixa(0, 0, 1920, 1080), &monitor));
+        assert!(cobre_o_monitor(&caixa(-8, -8, 1928, 1088), &monitor));
+        assert!(!cobre_o_monitor(&caixa(0, 0, 1920, 1032), &monitor));
+        assert!(!cobre_o_monitor(&caixa(1920, 0, 3840, 1080), &monitor));
     }
 
     #[test]
