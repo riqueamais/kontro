@@ -3,6 +3,7 @@ use windows::Devices::Enumeration::DeviceInformation;
 use windows::Devices::HumanInterfaceDevice::HidDevice;
 use windows_collections::IIterable;
 
+use super::receptores::Identidade;
 use super::{hid, pnp, xinput};
 
 pub(crate) const GUID_XUSB: &str = "{EC87F1E3-C13B-4100-B5F7-8B84D54260CB}";
@@ -41,6 +42,14 @@ impl Controle {
     pub fn por_usb(&self) -> bool {
         !self.por_bluetooth()
             && (contem(&self.id_hid, "vid_") || contem(&self.id_instancia, "vid_"))
+    }
+
+    pub fn identidade(&self) -> Option<Identidade> {
+        Identidade::de(&self.id_hid).or_else(|| Identidade::de(&self.id_instancia))
+    }
+
+    pub fn vid(&self) -> Option<u16> {
+        self.identidade().map(|quem| quem.vid)
     }
 
     pub fn fora_do_xinput(&self) -> bool {

@@ -53,6 +53,20 @@ enum AvisoDeCarga {
     Tempo(i64),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Ligacao {
+    via: Via,
+    incerta: bool,
+}
+
+impl Ligacao {
+    fn de(estado: &EstadoDoControle) -> Self {
+        Ligacao { via: estado.via, incerta: estado.cabo_incerto }
+    }
+}
+
+const DESLIGADO: Ligacao = Ligacao { via: Via::Desligado, incerta: false };
+
 #[derive(Debug, PartialEq)]
 enum Transicao {
     Nenhuma,
@@ -62,7 +76,7 @@ enum Transicao {
 
 pub struct Orquestrador {
     aberto_em: Instant,
-    vias: HashMap<String, Via>,
+    vias: HashMap<String, Ligacao>,
     conexoes_a_avisar: HashMap<String, Instant>,
     fila: VecDeque<(String, AvisoDeLigacao)>,
     na_tela: Option<(String, Instant)>,
@@ -217,7 +231,8 @@ impl Orquestrador {
 
     fn ligacao(&mut self, estado: &EstadoDoControle, cfg: &Settings) {
         let chave = &estado.chave;
-        let antes = self.vias.insert(chave.clone(), estado.via).unwrap_or(Via::Desligado);
+        let agora = Ligacao::de(estado);
+        let antes = self.vias.insert(chave.clone(), agora).unwrap_or(DESLIGADO);
 
         if !cfg.connect_toast_enabled {
             self.conexoes_a_avisar.remove(chave);
@@ -225,7 +240,7 @@ impl Orquestrador {
         }
 
         if self.aberto_em.elapsed() >= CARENCIA_DA_ABERTURA {
-            match transicao(antes, estado.via) {
+            match transicao(antes, agora) {
                 Transicao::Nenhuma => {}
                 Transicao::EsperarACarga => {
                     self.conexoes_a_avisar.insert(chave.clone(), Instant::now());
@@ -276,10 +291,7 @@ impl Orquestrador {
         if !cfg.notifications_enabled || estado.via == Via::Desligado {
             return;
         }
-        if estado.leitura_antiga {
-            return;
-        }
-        let Some(pct) = estado.percentual.filter(|_| estado.tem_numero) else { return };
+        let Some(pct) = carga_que_pede_aviso(estado) else { return };
 
         let ja_avisado = self.avisados.entry(estado.chave.clone()).or_default();
         let minutos = estado.autonomia_minutos;
@@ -309,9 +321,19 @@ impl Orquestrador {
     }
 }
 
-fn transicao(antes: Via, depois: Via) -> Transicao {
-    match (antes, depois) {
-        (a, d) if a == d => Transicao::Nenhuma,
+fn carga_que_pede_aviso(estado: &EstadoDoControle) -> Option<i32> {
+    let gastando = !estado.leitura_antiga && !estado.carregando;
+    estado.percentual.filter(|_| estado.tem_numero && gastando)
+}
+
+fn transicao(antes: Ligacao, depois: Ligacao) -> Transicao {
+    let so_ficou_sabendo = matches!(
+        (antes, depois),
+        (Ligacao { incerta: true, .. }, Ligacao { via: Via::SemFio, .. })
+            | (Ligacao { via: Via::SemFio, .. }, Ligacao { incerta: true, .. })
+    );
+    match (antes.via, depois.via) {
+        (a, d) if a == d || so_ficou_sabendo => Transicao::Nenhuma,
         (_, Via::Desligado) => Transicao::Avisar(AvisoDeLigacao::Desconectou),
         (Via::Desligado, _) => Transicao::EsperarACarga,
         _ => Transicao::Avisar(AvisoDeLigacao::TrocouDeVia),
@@ -419,6 +441,7 @@ fn decidir_aviso(
 #[cfg(test)]
 mod testes {
     use super::*;
+    use crate::modelo::{Bruto, Precisao};
 
     const LIMIARES: Limiares = Limiares { critico: 10, aviso: 20 };
 
@@ -507,10 +530,47 @@ mod testes {
     #[test]
     fn cada_mudanca_de_ligacao_tem_o_seu_aviso() {
         use AvisoDeLigacao::{Desconectou, TrocouDeVia};
-        assert_eq!(transicao(Via::Cabo, Via::Cabo), Transicao::Nenhuma);
-        assert_eq!(transicao(Via::Desligado, Via::Bluetooth), Transicao::EsperarACarga);
-        assert_eq!(transicao(Via::Bluetooth, Via::Desligado), Transicao::Avisar(Desconectou));
-        assert_eq!(transicao(Via::Bluetooth, Via::Cabo), Transicao::Avisar(TrocouDeVia));
+        let entre = |antes, depois| {
+            transicao(
+                Ligacao { via: antes, incerta: false },
+                Ligacao { via: depois, incerta: false },
+            )
+        };
+        assert_eq!(entre(Via::Cabo, Via::Cabo), Transicao::Nenhuma);
+        assert_eq!(entre(Via::Desligado, Via::Bluetooth), Transicao::EsperarACarga);
+        assert_eq!(entre(Via::Bluetooth, Via::Desligado), Transicao::Avisar(Desconectou));
+        assert_eq!(entre(Via::Bluetooth, Via::Cabo), Transicao::Avisar(TrocouDeVia));
+    }
+
+    #[test]
+    fn carregando_nao_pede_aviso_de_carga_baixa() {
+        let com = |via, carregando, leitura_antiga| {
+            carga_que_pede_aviso(&EstadoDoControle::montar(Bruto {
+                via,
+                carregando,
+                leitura_antiga,
+                percentual: Some(15),
+                precisao: Precisao::Exata,
+                ..Default::default()
+            }))
+        };
+        assert_eq!(com(Via::Cabo, true, false), None);
+        assert_eq!(com(Via::SemFio, false, true), None);
+        assert_eq!(com(Via::SemFio, false, false), Some(15));
+        assert_eq!(com(Via::Cabo, false, false), Some(15));
+    }
+
+    #[test]
+    fn descobrir_que_o_receptor_e_sem_fio_nao_e_trocar_de_via() {
+        use AvisoDeLigacao::{Desconectou, TrocouDeVia};
+        let por_usb = Ligacao { via: Via::Cabo, incerta: true };
+        let certa = |via| Ligacao { via, incerta: false };
+        assert_eq!(transicao(por_usb, certa(Via::SemFio)), Transicao::Nenhuma);
+        assert_eq!(transicao(certa(Via::SemFio), por_usb), Transicao::Nenhuma);
+        assert_eq!(transicao(por_usb, certa(Via::Cabo)), Transicao::Nenhuma);
+        assert_eq!(transicao(DESLIGADO, por_usb), Transicao::EsperarACarga);
+        assert_eq!(transicao(por_usb, DESLIGADO), Transicao::Avisar(Desconectou));
+        assert_eq!(transicao(certa(Via::Bluetooth), por_usb), Transicao::Avisar(TrocouDeVia));
     }
 
     #[test]

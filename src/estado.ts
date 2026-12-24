@@ -9,8 +9,17 @@ export type { CloseAction, Config, OverlayMode, Theme } from "./config.gerada";
 export type Via = "Desligado" | "Bluetooth" | "Cabo" | "SemFio";
 export type Precisao = "Nenhuma" | "Aproximada" | "Exata";
 
+export interface Guia {
+  chave: string;
+  texto: string;
+  link: string | null;
+}
+
 export interface Estado {
   via: Via;
+  caboIncerto: boolean;
+  temLeitor: boolean;
+  guia: Guia | null;
   percentual: number | null;
   precisao: Precisao;
   nivel: number | null;
@@ -176,7 +185,7 @@ export function corDoAnel(estado: Estado, limiares: Limiares = LIMIARES_PADRAO):
 }
 
 export function faixaDaCarga(estado: Estado, limiares: Limiares = LIMIARES_PADRAO): string {
-  if (estado.girando) return "no cabo";
+  if (estado.girando) return estado.caboIncerto ? "ligado por USB" : "no cabo";
   if (estado.via === "Desligado") return "desligado";
   if (estado.preenchimento === null) return "sem leitura";
   return NOME_DA_FAIXA[faixaDoNumero(estado.preenchimento, limiares)];

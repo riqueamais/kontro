@@ -88,6 +88,13 @@ pub fn resumo_do_estado(estado: &EstadoDoControle, limiares: Limiares) -> String
     }
 
     let mut partes = Vec::new();
+    if carga.is_none() && estado.cabo_incerto {
+        return if estado.tem_leitor {
+            "Ligado por USB, ainda sem leitura da carga".to_string()
+        } else {
+            "Ligado por USB, este controle não informa a carga".to_string()
+        };
+    }
     match carga {
         Some(carga) => partes.push(carga),
         None if estado.via == Via::Cabo && estado.carregando => {
@@ -120,9 +127,19 @@ pub fn preenchimento_do_nivel(nivel: i32) -> i32 {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Guia {
+    pub chave: String,
+    pub texto: String,
+    pub link: Option<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Bruto {
     pub via: Via,
+    pub cabo_incerto: bool,
+    pub tem_leitor: bool,
+    pub guia: Option<Guia>,
     pub percentual: Option<i32>,
     pub precisao: Precisao,
     pub nivel: Option<i32>,
@@ -149,6 +166,9 @@ impl Default for Precisao {
 #[serde(rename_all = "camelCase")]
 pub struct EstadoDoControle {
     pub via: Via,
+    pub cabo_incerto: bool,
+    pub tem_leitor: bool,
+    pub guia: Option<Guia>,
     pub percentual: Option<i32>,
     pub precisao: Precisao,
     pub nivel: Option<i32>,
@@ -179,6 +199,9 @@ impl EstadoDoControle {
     pub fn montar(bruto: Bruto) -> Self {
         let Bruto {
             via,
+            cabo_incerto,
+            tem_leitor,
+            guia,
             percentual,
             precisao,
             nivel,
@@ -207,12 +230,16 @@ impl EstadoDoControle {
             _ => String::new(),
         };
 
+        let cabo_incerto = cabo_incerto && via == Via::Cabo && !carregando;
+
         let texto_da_ligacao = match via {
             Via::Bluetooth => "Bluetooth",
             Via::SemFio => "sem fio",
             Via::Cabo => {
                 if carregando {
                     "carregando"
+                } else if cabo_incerto {
+                    "ligado por USB"
                 } else {
                     "no cabo"
                 }
@@ -223,6 +250,7 @@ impl EstadoDoControle {
 
         let tem_numero = precisao == Precisao::Exata && percentual.is_some();
         let conectado_sem_carga = via != Via::Desligado && preenchimento.is_none();
+        let guia = guia.filter(|_| conectado_sem_carga);
         let girando = via == Via::Cabo && preenchimento.is_none();
 
         let titulo = if procurando {
@@ -235,6 +263,9 @@ impl EstadoDoControle {
 
         EstadoDoControle {
             via,
+            cabo_incerto,
+            tem_leitor,
+            guia,
             percentual,
             precisao,
             nivel,
@@ -270,6 +301,9 @@ impl EstadoDoControle {
     pub fn sem_carga(&self) -> Self {
         EstadoDoControle::montar(Bruto {
             via: self.via,
+            cabo_incerto: self.cabo_incerto,
+            tem_leitor: self.tem_leitor,
+            guia: self.guia.clone(),
             carregando: self.carregando,
             leitura_antiga: self.leitura_antiga,
             nome: self.nome.clone(),
@@ -283,6 +317,9 @@ impl EstadoDoControle {
 
     pub fn igual_a(&self, o: &EstadoDoControle) -> bool {
         self.via == o.via
+            && self.cabo_incerto == o.cabo_incerto
+            && self.tem_leitor == o.tem_leitor
+            && self.guia == o.guia
             && self.percentual == o.percentual
             && self.carregando == o.carregando
             && self.leitura_antiga == o.leitura_antiga
@@ -351,6 +388,68 @@ mod testes {
         cabo.carregando = true;
         assert_eq!(resumo_do_estado(&cabo, Limiares::PADRAO), "No cabo, carregando");
         assert_eq!(resumo_do_estado(&estado(Via::Desligado, None), Limiares::PADRAO), "Desligado");
+    }
+
+    fn por_usb_sem_prova(percentual: Option<i32>, tem_leitor: bool) -> EstadoDoControle {
+        EstadoDoControle::montar(Bruto {
+            via: Via::Cabo,
+            cabo_incerto: true,
+            tem_leitor,
+            percentual,
+            precisao: if percentual.is_some() { Precisao::Exata } else { Precisao::Nenhuma },
+            leitura_antiga: percentual.is_none(),
+            guia: Some(Guia { chave: "g".into(), texto: "t".into(), link: None }),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn ligado_por_usb_sem_prova_nao_vira_no_cabo() {
+        let mudo = por_usb_sem_prova(None, false);
+        assert_eq!(mudo.texto_da_ligacao, "ligado por USB");
+        assert_eq!(
+            resumo_do_estado(&mudo, Limiares::PADRAO),
+            "Ligado por USB, este controle não informa a carga"
+        );
+        let com_leitor = por_usb_sem_prova(None, true);
+        assert_eq!(
+            resumo_do_estado(&com_leitor, Limiares::PADRAO),
+            "Ligado por USB, ainda sem leitura da carga"
+        );
+        let cheio = por_usb_sem_prova(Some(100), true);
+        assert_eq!(resumo_do_estado(&cheio, Limiares::PADRAO), "100%, com folga · ligado por USB");
+    }
+
+    #[test]
+    fn o_guia_so_aparece_quando_falta_a_carga() {
+        assert!(por_usb_sem_prova(None, false).guia.is_some());
+        assert!(por_usb_sem_prova(None, false).sem_carga().guia.is_some());
+        assert_eq!(por_usb_sem_prova(Some(60), false).guia, None);
+        let desligado = EstadoDoControle::montar(Bruto {
+            guia: por_usb_sem_prova(None, false).guia,
+            ..Default::default()
+        });
+        assert_eq!(desligado.guia, None);
+    }
+
+    #[test]
+    fn carregando_confirma_o_cabo() {
+        let carregando = EstadoDoControle::montar(Bruto {
+            via: Via::Cabo,
+            cabo_incerto: true,
+            carregando: true,
+            ..Default::default()
+        });
+        assert!(!carregando.cabo_incerto);
+        assert_eq!(carregando.texto_da_ligacao, "carregando");
+    }
+
+    #[test]
+    fn a_mudanca_na_certeza_do_cabo_chega_a_tela() {
+        let antes = por_usb_sem_prova(None, false);
+        let certo = EstadoDoControle { cabo_incerto: false, ..antes.clone() };
+        assert!(!antes.igual_a(&certo));
+        assert!(!antes.igual_a(&EstadoDoControle { guia: None, ..antes.clone() }));
     }
 
     #[test]

@@ -80,8 +80,12 @@ function legenda(assunto: Assunto, estado: Estado): string {
   }
 
   const abertura = assunto === "TrocouDeVia" ? "agora" : "conectado";
-  if (estado.girando) {
-    return estado.carregando ? `${abertura} no cabo · carregando` : `${abertura} no cabo`;
+  if (estado.via === "Cabo") {
+    const ligado = estado.caboIncerto ? `${abertura} · ligado por USB` : `${abertura} no cabo`;
+    if (estado.carregando) return `${ligado} · carregando`;
+    return estado.temNumero || estado.preenchimento === null
+      ? ligado
+      : `${ligado} · ${estado.textoDaCarga}`;
   }
   const por = estado.via === "Bluetooth" ? "por Bluetooth" : "sem fio";
   if (estado.temNumero) {
