@@ -300,13 +300,13 @@ impl Monitor {
                     Ok(slot) => xinput::alimentacao_do_slot(slot),
                     Err(_) => xinput::alimentacao(),
                 };
-                via_sem_bluetooth(alimentacao, self.sem_bluetooth() == 1, presente.por_usb())
+                via_sem_bluetooth(alimentacao, self.so_um_sem_bluetooth(), presente.por_usb())
             },
         )
     }
 
-    fn sem_bluetooth(&self) -> usize {
-        self.presentes.iter().filter(|p| !p.por_bluetooth()).count()
+    fn so_um_sem_bluetooth(&self) -> bool {
+        um_aparelho_so(self.presentes.iter().filter(|p| !p.por_bluetooth())).is_some()
     }
 
     fn tem_o_vinculo(&self, controle: &Controle) -> bool {
@@ -603,7 +603,7 @@ impl Monitor {
             precisao: registro.precisao,
             nivel: registro.nivel,
             lido_em: registro.em,
-            carregando: modo == Via::Cabo && self.sem_bluetooth() <= 1 && gaming::carregando(),
+            carregando: modo == Via::Cabo && self.so_um_sem_bluetooth() && gaming::carregando(),
             leitura_antiga: !ao_vivo,
             nome: controle.nome.clone(),
             endereco: controle.endereco_bonito(),
@@ -728,10 +728,13 @@ fn via_sem_bluetooth(alimentacao: Alimentacao, sozinho: bool, por_usb: bool) -> 
 }
 
 fn pode_ser_o_unico_slot(presentes: &[Controle], controle: &Controle, modo: Via) -> bool {
-    let mut com_slot = presentes.iter().filter(|p| !p.so_bluetooth_classico());
-    modo != Via::Cabo
-        && com_slot.next().is_some_and(|p| p.mesmo_aparelho(controle))
-        && com_slot.next().is_none()
+    let com_slot = presentes.iter().filter(|p| !p.fora_do_xinput());
+    modo != Via::Cabo && um_aparelho_so(com_slot).is_some_and(|p| p.mesmo_aparelho(controle))
+}
+
+fn um_aparelho_so<'a>(mut presentes: impl Iterator<Item = &'a Controle>) -> Option<&'a Controle> {
+    let primeiro = presentes.next()?;
+    presentes.all(|p| p.mesmo_aparelho(primeiro)).then_some(primeiro)
 }
 
 fn encerra_a_sessao(antes: Via, depois: Via) -> bool {
@@ -841,6 +844,9 @@ mod testes {
     }
 
     const NO_FIO: &str = "HID#VID_054C&PID_0CE6&MI_03#8";
+    const OUTRO_NO_FIO: &str = "HID#VID_054C&PID_0CE6&MI_03#9";
+    const XBOX_NO_AR_SEM_ENDERECO: &str =
+        "HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&0002045e_PID&02fd&IG_00#9&1&0&0000#{4d1e55b2}";
     const NO_AR_SEM_ENDERECO: &str =
         "HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&0002054c_PID&0ce6#8&1&0&0000#{4d1e55b2}";
 
@@ -908,7 +914,9 @@ mod testes {
     #[test]
     fn a_carga_do_slot_so_vale_quando_nao_ha_de_quem_mais_ela_ser() {
         let um = presente(NO_FIO, "c1", 0);
-        let outro = presente(NO_FIO, "c2", 0);
+        let outro = presente(OUTRO_NO_FIO, "c2", 0);
+        let outra_interface_do_primeiro = presente(OUTRO_NO_FIO, "c1", 0);
+        let xbox_classico = presente(XBOX_NO_AR_SEM_ENDERECO, "c5", 0);
         let dualsense = presente(NO_AR_SEM_ENDERECO, "c3", 0);
         let xbox = presente("", "c4", 0x408e2c82242f);
 
@@ -922,6 +930,9 @@ mod testes {
         assert!(!pode(&[&um, &outro], &um, Via::SemFio), "a carga pode ser do outro");
         assert!(!pode(&[&um, &xbox], &um, Via::SemFio), "o slot pode ser do Xbox");
         assert!(!pode(&[&um], &um, Via::Cabo));
+        assert!(pode(&[&um, &outra_interface_do_primeiro], &um, Via::SemFio), "e um aparelho so");
+        assert!(pode(&[&xbox_classico], &xbox_classico, Via::Bluetooth), "o XInput ve este");
+        assert!(!pode(&[&um, &xbox_classico], &um, Via::SemFio));
     }
 
     #[test]

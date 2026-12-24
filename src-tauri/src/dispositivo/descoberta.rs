@@ -9,6 +9,7 @@ pub(crate) const GUID_XUSB: &str = "{EC87F1E3-C13B-4100-B5F7-8B84D54260CB}";
 
 const SERVICO_HID_CLASSICO: &str = "{00001124-";
 const SERVICO_HID_LE: &str = "{00001812-";
+const MARCA_DO_XINPUT: &str = "ig_";
 
 #[derive(Debug, Clone, Default)]
 pub struct Controle {
@@ -42,8 +43,8 @@ impl Controle {
             && (contem(&self.id_hid, "vid_") || contem(&self.id_instancia, "vid_"))
     }
 
-    pub fn so_bluetooth_classico(&self) -> bool {
-        self.endereco == 0 && self.por_bluetooth()
+    pub fn fora_do_xinput(&self) -> bool {
+        self.endereco == 0 && self.por_bluetooth() && !contem(&self.id_hid, MARCA_DO_XINPUT)
     }
 
     pub fn mesmo_aparelho(&self, outro: &Controle) -> bool {
@@ -51,9 +52,18 @@ impl Controle {
             return true;
         }
         if !self.container.is_empty() && !outro.container.is_empty() {
-            return self.container.eq_ignore_ascii_case(&outro.container);
+            if self.container.eq_ignore_ascii_case(&outro.container) {
+                return true;
+            }
+            if self.so_tem_o_slot() {
+                return false;
+            }
         }
         self.chave() == outro.chave()
+    }
+
+    pub fn so_tem_o_slot(&self) -> bool {
+        self.endereco == 0 && self.slot_xinput >= 0
     }
 
     pub fn endereco_bonito(&self) -> Option<String> {
@@ -300,6 +310,8 @@ mod testes {
         r"\\?\HID#VID_054C&PID_0CE6&MI_03#8&1f2e3d4c&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
     const XBOX_POR_BLUETOOTH: &str = r"\\?\HID#{00001812-0000-1000-8000-00805f9b34fb}&Dev&VID_045e&PID_0b13&REV_0517&408e2c82242f&IG_00#9&1a2b3c4d&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
 
+    const XBOX_POR_BLUETOOTH_CLASSICO: &str = r"\\?\HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&0002045e_PID&02fd&IG_00#9&2b1c0d3e&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+
     fn com_hid(id: &str) -> Controle {
         Controle {
             endereco: extrair_endereco(id),
@@ -314,7 +326,7 @@ mod testes {
         let controle = com_hid(DUALSENSE_POR_BLUETOOTH);
         assert_eq!(controle.endereco, 0);
         assert!(controle.por_bluetooth());
-        assert!(controle.so_bluetooth_classico());
+        assert!(controle.fora_do_xinput());
         assert!(!controle.por_usb());
     }
 
@@ -330,12 +342,29 @@ mod testes {
         let controle = com_hid(XBOX_POR_BLUETOOTH);
         assert_eq!(controle.endereco, 0x408e2c82242f);
         assert!(controle.por_bluetooth());
-        assert!(!controle.so_bluetooth_classico());
+        assert!(!controle.fora_do_xinput());
         assert!(!controle.por_usb());
     }
 
     #[test]
-    fn com_container_dos_dois_lados_a_chave_nao_decide() {
+    fn xbox_por_bluetooth_classico_continua_visivel_ao_xinput() {
+        let controle = com_hid(XBOX_POR_BLUETOOTH_CLASSICO);
+        assert_eq!(controle.endereco, 0);
+        assert!(controle.por_bluetooth());
+        assert!(!controle.fora_do_xinput());
+    }
+
+    #[test]
+    fn a_mesma_interface_hid_e_o_mesmo_controle_ainda_que_o_container_mude() {
+        let com_container = |container: &str| Controle {
+            container: container.into(),
+            ..com_hid(DUALSENSE_NO_CABO)
+        };
+        assert!(com_container("a").mesmo_aparelho(&com_container("b")));
+    }
+
+    #[test]
+    fn com_container_dos_dois_lados_o_slot_nao_decide() {
         let no_slot = |container: &str, slot_xinput| Controle {
             container: container.into(),
             slot_xinput,

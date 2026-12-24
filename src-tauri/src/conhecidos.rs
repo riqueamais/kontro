@@ -214,9 +214,9 @@ impl Conhecidos {
     fn desalojar_ausentes(&mut self, presentes: &[usize]) {
         let ocupadas: Vec<String> = presentes.iter().map(|&i| self.itens[i].chave()).collect();
         for i in 0..self.itens.len() {
-            let item = &self.itens[i];
-            let so_tem_o_slot = item.address == 0 && item.xinput_slot >= 0;
-            if presentes.contains(&i) || !so_tem_o_slot || !ocupadas.contains(&item.chave()) {
+            let item = self.itens[i].como_controle();
+            if presentes.contains(&i) || !item.so_tem_o_slot() || !ocupadas.contains(&item.chave())
+            {
                 continue;
             }
             let livre = (0..).find(|slot| self.itens.iter().all(|i| i.xinput_slot != *slot));
