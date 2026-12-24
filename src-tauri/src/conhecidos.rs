@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 
+use crate::caminhos::{self, Carga};
 use crate::dispositivo::descoberta::Controle;
-use crate::{caminhos, tempo};
+use crate::tempo;
+
+const ARQUIVO: &str = "controllers.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
@@ -33,6 +36,10 @@ impl Default for ControleSalvo {
 }
 
 impl ControleSalvo {
+    fn chave(&self) -> String {
+        self.como_controle().chave()
+    }
+
     pub fn como_controle(&self) -> Controle {
         Controle {
             endereco: self.address,
@@ -69,19 +76,42 @@ fn melhor_nome(atual: &str, novo: &str, endereco_atual: u64, endereco_novo: u64)
 #[derive(Debug, Default)]
 pub struct Conhecidos {
     itens: Vec<ControleSalvo>,
+    pendente: bool,
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Fusao {
+    mudou: bool,
+    trocas: Vec<(String, String)>,
 }
 
 impl Conhecidos {
     pub fn carregar() -> Self {
-        let itens = caminhos::ler("controllers.json")
-            .and_then(|t| serde_json::from_str::<Vec<ControleSalvo>>(&t).ok())
-            .unwrap_or_default();
-
-        let mut conhecidos = Conhecidos { itens };
+        let mut conhecidos = match Self::do_disco() {
+            Some(itens) => Conhecidos { itens, pendente: false },
+            None => Conhecidos { itens: Vec::new(), pendente: true },
+        };
         if conhecidos.limpar() {
             conhecidos.salvar();
         }
         conhecidos
+    }
+
+    fn do_disco() -> Option<Vec<ControleSalvo>> {
+        match caminhos::carregar(ARQUIVO, |t| serde_json::from_str(t).ok()) {
+            Carga::Pronta(itens) => Some(itens),
+            Carga::Ausente | Carga::Ilegivel => Some(Vec::new()),
+            Carga::Indisponivel => None,
+        }
+    }
+
+    fn absorver(&mut self, outros: Vec<ControleSalvo>) {
+        for outro in outros {
+            let novo = outro.como_controle();
+            if !self.itens.iter().any(|i| i.como_controle().mesmo_aparelho(&novo)) {
+                self.itens.push(outro);
+            }
+        }
     }
 
     fn limpar(&mut self) -> bool {
@@ -120,20 +150,25 @@ impl Conhecidos {
         self.itens.len()
     }
 
-    pub fn fundir(&mut self, descobertos: &[Controle]) -> bool {
+    pub fn fundir(&mut self, descobertos: &[Controle]) -> Vec<(String, String)> {
+        let Fusao { mudou, trocas } = self.juntar(descobertos, &tempo::para_texto(tempo::agora()));
+        if mudou {
+            self.salvar();
+        }
+        trocas
+    }
+
+    fn juntar(&mut self, descobertos: &[Controle], agora: &str) -> Fusao {
+        let chaves_de_antes: Vec<String> = self.itens.iter().map(|i| i.chave()).collect();
+        let mut presentes = Vec::new();
         let mut mudou = false;
-        let agora = tempo::para_texto(tempo::agora());
 
         for d in descobertos {
-            let chave = d.chave();
-            let achado = self.itens.iter_mut().find(|i| {
-                i.como_controle().chave() == chave
-                    || (!d.container.is_empty()
-                        && i.container_id.eq_ignore_ascii_case(&d.container))
-            });
+            let achado = self.itens.iter().position(|i| i.como_controle().mesmo_aparelho(d));
 
             match achado {
-                Some(existente) => {
+                Some(i) => {
+                    let existente = &mut self.itens[i];
                     if melhor_nome(&existente.name, &d.nome, existente.address, d.endereco) {
                         existente.name = d.nome.clone();
                         mudou = true;
@@ -145,13 +180,15 @@ impl Conhecidos {
                     existente.instance_id = d.id_instancia.clone();
                     existente.container_id = d.container.clone();
                     existente.xinput_slot = d.slot_xinput;
-                    existente.last_seen = agora.clone();
+                    existente.last_seen = agora.to_string();
+                    presentes.push(i);
                 }
                 None => {
+                    presentes.push(self.itens.len());
                     self.itens.push(ControleSalvo {
                         address: d.endereco,
                         name: d.nome.clone(),
-                        last_seen: agora.clone(),
+                        last_seen: agora.to_string(),
                         hid_id: d.id_hid.clone(),
                         instance_id: d.id_instancia.clone(),
                         container_id: d.container.clone(),
@@ -163,15 +200,35 @@ impl Conhecidos {
             }
         }
 
-        if mudou {
-            self.salvar();
+        self.desalojar_ausentes(&presentes);
+
+        let trocas: Vec<(String, String)> = chaves_de_antes
+            .into_iter()
+            .zip(&self.itens)
+            .map(|(antes, item)| (antes, item.chave()))
+            .filter(|(antes, depois)| antes != depois)
+            .collect();
+        Fusao { mudou: mudou || !trocas.is_empty(), trocas }
+    }
+
+    fn desalojar_ausentes(&mut self, presentes: &[usize]) {
+        let ocupadas: Vec<String> = presentes.iter().map(|&i| self.itens[i].chave()).collect();
+        for i in 0..self.itens.len() {
+            let item = &self.itens[i];
+            let so_tem_o_slot = item.address == 0 && item.xinput_slot >= 0;
+            if presentes.contains(&i) || !so_tem_o_slot || !ocupadas.contains(&item.chave()) {
+                continue;
+            }
+            let livre = (0..).find(|slot| self.itens.iter().all(|i| i.xinput_slot != *slot));
+            if let Some(livre) = livre {
+                self.itens[i].xinput_slot = livre;
+            }
         }
-        mudou
     }
 
     pub fn esquecer(&mut self, chave: &str) -> bool {
         let antes = self.itens.len();
-        self.itens.retain(|i| i.como_controle().chave() != chave);
+        self.itens.retain(|i| i.chave() != chave);
         if self.itens.len() == antes {
             return false;
         }
@@ -180,7 +237,7 @@ impl Conhecidos {
     }
 
     pub fn renomear(&mut self, chave: &str, nome: &str) -> bool {
-        let Some(item) = self.itens.iter_mut().find(|i| i.como_controle().chave() == chave) else {
+        let Some(item) = self.itens.iter_mut().find(|i| i.chave() == chave) else {
             return false;
         };
 
@@ -196,10 +253,97 @@ impl Conhecidos {
         true
     }
 
-    pub fn salvar(&self) {
-        caminhos::garantir_dir();
-        if let Ok(t) = serde_json::to_string(&self.itens) {
-            let _ = std::fs::write(caminhos::arquivo("controllers.json"), t);
+    pub fn salvar(&mut self) {
+        if self.pendente {
+            let Some(do_disco) = Self::do_disco() else { return };
+            let da_memoria = std::mem::replace(&mut self.itens, do_disco);
+            self.absorver(da_memoria);
+            self.pendente = false;
         }
+        if let Ok(texto) = serde_json::to_string(&self.itens) {
+            let _ = caminhos::gravar(ARQUIVO, &texto);
+        }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn no_slot(container: &str, slot: i32) -> Controle {
+        Controle {
+            nome: format!("Controle {container}"),
+            container: container.into(),
+            slot_xinput: slot,
+            ..Default::default()
+        }
+    }
+
+    fn conhecidos(controles: &[Controle]) -> Conhecidos {
+        let mut c = Conhecidos::default();
+        c.juntar(controles, "antes");
+        c
+    }
+
+    fn container_e_chave(c: &Conhecidos) -> Vec<(&str, String)> {
+        c.itens().iter().map(|i| (i.container_id.as_str(), i.chave())).collect()
+    }
+
+    fn troca(de: &str, para: &str) -> (String, String) {
+        (de.into(), para.into())
+    }
+
+    #[test]
+    fn o_segundo_controle_sozinho_no_primeiro_slot_nao_vira_o_primeiro() {
+        for ordem in [[no_slot("a", 0), no_slot("b", 1)], [no_slot("b", 1), no_slot("a", 0)]] {
+            let mut c = conhecidos(&ordem);
+            let mut fusao = c.juntar(&[no_slot("b", 0)], "depois");
+            fusao.trocas.sort();
+
+            let mut quem = container_e_chave(&c);
+            quem.sort();
+            assert_eq!(quem, [("a", "xinput:1".to_string()), ("b", "xinput:0".to_string())]);
+            assert_eq!(
+                fusao.trocas,
+                [troca("xinput:0", "xinput:1"), troca("xinput:1", "xinput:0")],
+                "o historico precisa seguir cada um"
+            );
+            assert!(fusao.mudou);
+        }
+    }
+
+    #[test]
+    fn trocar_de_slot_avisa_a_chave_nova() {
+        let mut c = conhecidos(&[no_slot("a", 0)]);
+        let fusao = c.juntar(&[no_slot("a", 2)], "depois");
+        assert_eq!(fusao.trocas, [troca("xinput:0", "xinput:2")]);
+        assert_eq!(c.quantidade(), 1);
+    }
+
+    #[test]
+    fn controle_novo_no_slot_de_um_ausente_nao_herda_a_chave() {
+        let mut c = conhecidos(&[no_slot("a", 0)]);
+        let fusao = c.juntar(&[no_slot("novo", 0)], "depois");
+        assert_eq!(fusao.trocas, [troca("xinput:0", "xinput:1")]);
+        assert_eq!(
+            container_e_chave(&c),
+            [("a", "xinput:1".to_string()), ("novo", "xinput:0".to_string())]
+        );
+    }
+
+    #[test]
+    fn rever_o_mesmo_controle_nao_muda_nada() {
+        let mut c = conhecidos(&[no_slot("a", 0), no_slot("b", 1)]);
+        assert_eq!(c.juntar(&[no_slot("a", 0), no_slot("b", 1)], "depois"), Fusao::default());
+    }
+
+    #[test]
+    fn a_lista_que_voltou_a_abrir_recebe_so_quem_faltava() {
+        let mut do_disco = conhecidos(&[no_slot("a", 0)]);
+        do_disco.itens[0].apelido = "O meu".into();
+        let da_memoria = conhecidos(&[no_slot("a", 0), no_slot("b", 1)]);
+        do_disco.absorver(da_memoria.itens);
+        assert_eq!(do_disco.quantidade(), 2);
+        assert_eq!(do_disco.itens()[0].apelido, "O meu");
     }
 }
