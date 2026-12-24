@@ -30,6 +30,7 @@ pub enum Consulta {
 #[serde(default)]
 struct Marca {
     ultima_checagem_ms: i64,
+    versao_encontrada: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -66,7 +67,7 @@ pub async fn procurar(app: &AppHandle, beta: bool) -> Consulta {
 
     match (melhor, falha) {
         (Some(u), _) => {
-            marcar_checagem();
+            marcar_checagem(Some(u.version.clone()));
             let novidade = Novidade {
                 versao: u.version.clone(),
                 notas: u.body.clone(),
@@ -76,7 +77,7 @@ pub async fn procurar(app: &AppHandle, beta: bool) -> Consulta {
         }
         (None, Some(motivo)) => Consulta::Falhou(motivo),
         (None, None) => {
-            marcar_checagem();
+            marcar_checagem(None);
             Consulta::EmDia
         }
     }
@@ -143,16 +144,27 @@ fn descrever(erro: &tauri_plugin_updater::Error) -> String {
     }
 }
 
-pub fn ultima_checagem() -> i64 {
+fn ler_marca() -> Marca {
     caminhos::ler("atualizacao.json")
-        .and_then(|t| serde_json::from_str::<Marca>(&t).ok())
-        .map(|m| m.ultima_checagem_ms)
-        .unwrap_or(0)
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
 }
 
-fn marcar_checagem() {
+pub fn ultima_checagem() -> i64 {
+    ler_marca().ultima_checagem_ms
+}
+
+pub fn versao_encontrada() -> Option<String> {
+    ler_marca().versao_encontrada
+}
+
+pub fn falta_instalar(encontrada: Option<&str>, atual: &str) -> bool {
+    encontrada.is_some_and(|v| mais_nova(v, atual))
+}
+
+fn marcar_checagem(versao_encontrada: Option<String>) {
     caminhos::garantir_dir();
-    let marca = Marca { ultima_checagem_ms: tempo::agora() };
+    let marca = Marca { ultima_checagem_ms: tempo::agora(), versao_encontrada };
     if let Ok(t) = serde_json::to_string_pretty(&marca) {
         let _ = std::fs::write(caminhos::arquivo("atualizacao.json"), t);
     }
@@ -161,6 +173,22 @@ fn marcar_checagem() {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn a_versao_guardada_so_adianta_a_consulta_se_ainda_faltar_instalar() {
+        assert!(falta_instalar(Some("2.18.0"), "2.17.0"));
+        assert!(!falta_instalar(Some("2.18.0"), "2.18.0"));
+        assert!(!falta_instalar(Some("2.18.0-beta.2"), "2.18.0"));
+        assert!(!falta_instalar(Some("lixo"), "2.17.0"));
+        assert!(!falta_instalar(None, "2.17.0"));
+    }
+
+    #[test]
+    fn a_marca_gravada_sem_a_versao_ainda_vale() {
+        let marca: Marca = serde_json::from_str(r#"{"ultima_checagem_ms":42}"#).unwrap();
+        assert_eq!(marca.ultima_checagem_ms, 42);
+        assert_eq!(marca.versao_encontrada, None);
+    }
 
     #[test]
     fn a_beta_da_proxima_versao_e_mais_nova_que_a_estavel_atual() {

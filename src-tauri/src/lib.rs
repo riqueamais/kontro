@@ -69,6 +69,7 @@ pub(crate) enum Pedido {
     Renomear { chave: String, nome: String },
     Esquecer { chave: String },
     Encerrar(mpsc::Sender<()>),
+    AnteciparChecagem,
     VersaoConsultada { deu_certo: bool },
 }
 
@@ -253,6 +254,11 @@ pub fn executar() {
                     .push(janelas::PRINCIPAL.to_string());
             }
             abrir_mesmo_sem_aviso(&handle, compartilhado.clone());
+
+            let guardada = atualizacao::versao_encontrada();
+            if atualizacao::falta_instalar(guardada.as_deref(), env!("CARGO_PKG_VERSION")) {
+                let _ = envio_do_ciclo.send(Pedido::AnteciparChecagem);
+            }
 
             primeiro_plano::vigiar(envio_do_ciclo.clone());
             iniciar_ciclo(handle, compartilhado.clone(), recebimento, envio_do_ciclo.clone());
@@ -501,6 +507,9 @@ fn iniciar_ciclo(
                         orquestrador.primeiro_plano_mudou(&app);
                         conferir_topo_em
                             .get_or_insert_with(|| Instant::now() + ESPERA_APOS_TROCAR_O_FOCO);
+                    }
+                    Ok(Pedido::AnteciparChecagem) => {
+                        proxima_checagem = tempo::agora() + atualizacao::CARENCIA_DA_SUBIDA_MS;
                     }
                     Ok(Pedido::Encerrar(feito)) => {
                         monitor.salvar();
@@ -827,6 +836,7 @@ fn atualizar_bandeja(
 fn avisar_versao_nova(app: &AppHandle, beta: bool, envio: mpsc::Sender<Pedido>) {
     let app = app.clone();
     std::thread::spawn(move || {
+        let ja_avisada = atualizacao::versao_encontrada();
         let consulta = atualizacao::procurar_bloqueando(&app, beta);
         let deu_certo = !matches!(consulta, atualizacao::Consulta::Falhou(_));
         let _ = envio.send(Pedido::VersaoConsultada { deu_certo });
@@ -847,9 +857,13 @@ fn avisar_versao_nova(app: &AppHandle, beta: bool, envio: mpsc::Sender<Pedido>) 
         } else {
             format!("Kontro {} disponível", novidade.versao)
         };
+        let repetida = ja_avisada.as_deref() == Some(novidade.versao.as_str());
         let compartilhado = app.state::<Arc<Compartilhado>>();
         *compartilhado.novidade.lock().unwrap() = Some(novidade);
         emitir_novidade(&app);
+        if repetida {
+            return;
+        }
 
         avisos::mostrar_com_destino(
             &app,
