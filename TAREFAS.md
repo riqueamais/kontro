@@ -506,6 +506,14 @@ também contava como bateria trocada. **Correção:** nesses controles a conta v
 
 ## Em aberto
 
+### 53. Receptor vazio com o canal ocupado volta a aparecer como ligado
+
+Se o receptor disse que está sem controle e, depois, o programa do fabricante segura o canal por
+mais de 4 min, o app deixa de saber e mostra "ligado por USB", com um aviso de "conectado" que
+não aconteceu. **Não foi mexido:** renovar o "desligado" a cada recusa esconderia, enquanto o
+programa estivesse aberto, um controle que a pessoa ligou e está usando. Vale rever com um
+aparelho na mão.
+
 ### 23. Limiar e aviso por controle
 
 Hoje é um par de números para todos. Quem tem um controle que segura muito e outro que não

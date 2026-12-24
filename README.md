@@ -82,6 +82,9 @@ grosseiro.
 Quando o receptor responde que não há controle ligado a ele, o app mostra o controle como
 desligado. Ligar de novo pode levar até um minuto para aparecer.
 
+A esses controles o Kontro não repete a carga que o Windows informa: no G7 Pro ela é sempre a
+mesma, segundo o Battery Hub. Sem resposta, fica a última leitura, com a hora.
+
 **Nada das duas seções acima foi provado em um aparelho real com o Kontro.** Os formatos vêm
 do código do [SDL](https://github.com/libsdl-org/SDL), do Battery Hub e do GamesirBatteryTray, e
 os testes usam relatórios montados a partir deles. O `--diagnose` mostra, por controle, o

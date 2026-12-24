@@ -1943,6 +1943,8 @@ trás e o manifesto é conferido depois de subir.
 Lista fechada de pedidos de leitura, numa thread própria, uma consulta por minuto, com recuo até
 5 minutos. O canal é achado pelo mesmo aparelho físico do controle; na dúvida, ninguém é
 perguntado. Resposta de controle esquecido, trocado ou de antes de suspender é descartada.
+Quem é perguntado não aceita a carga do XInput nem do Windows, nem antes da primeira resposta nem
+depois que ela vence. Só um id de receptor pode dizer "sem fio" ou "desligado".
 
 **Pronto quando:** um GameSir Nova 2 no receptor mostra a mesma carga que o GameSir Connect, e
 dois receptores iguais não trocam de carga.
