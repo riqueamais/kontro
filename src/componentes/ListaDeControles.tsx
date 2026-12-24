@@ -52,9 +52,9 @@ export function ListaDeControles({
         />
       ))}
       {falhou && (
-        <div className="lista-falha" role="status">
+        <p className="lista-falha" role="status">
           Não foi possível trocar o controle da bandeja.
-        </div>
+        </p>
       )}
     </div>
   );

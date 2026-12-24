@@ -165,7 +165,7 @@
   fill: currentColor;
 }
 .lista .lista-falha {
-  margin-top: var(--space-2);
+  margin: var(--space-2) 0 0;
   font-size: var(--fs-caption);
   color: var(--atencao);
 }
