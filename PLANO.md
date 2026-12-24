@@ -1954,7 +1954,10 @@ dois receptores iguais não trocam de carga.
 - Leitura por receptor em qualquer aparelho, e DualSense e DualShock 4 por Bluetooth.
 - A consulta da T141 com o programa do fabricante aberto, e durante um jogo.
 - Suspender com o controle ligado, e dois controles ao mesmo tempo.
-- Clique na notificação, atualização assinada e a primeira execução da release nova no GitHub.
+- Clique na notificação.
+
+A beta 82 respondeu duas delas: a atualização assinada levou a 81 para a 82 num PC de verdade, e
+a release nova rodou no GitHub.
 
 ---
 
