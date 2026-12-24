@@ -91,6 +91,58 @@ mod testes {
         assert_eq!(sem_id_vazio(&[]), None);
     }
 
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateNamedPipeW(
+            nome: PCWSTR,
+            acesso: u32,
+            modo: u32,
+            instancias: u32,
+            saida: u32,
+            entrada: u32,
+            prazo: u32,
+            seguranca: *const u8,
+        ) -> HANDLE;
+    }
+
+    #[test]
+    fn leitura_sem_resposta_termina_no_prazo_e_nao_deixa_pedido_solto() {
+        use std::io::Write;
+        const SO_LEITURA_SOBREPOSTA: u32 = 0x4000_0001;
+        const EM_MENSAGENS: u32 = 0x6;
+        let nome = format!(r"\\.\pipe\kontro-escuta-{}", std::process::id());
+        let mut escuta = unsafe {
+            let texto = HSTRING::from(nome.as_str());
+            let cano = CreateNamedPipeW(
+                PCWSTR(texto.as_ptr()),
+                SO_LEITURA_SOBREPOSTA,
+                EM_MENSAGENS,
+                1,
+                64,
+                64,
+                0,
+                std::ptr::null(),
+            );
+            Escuta {
+                aparelho: Owned::new(cano),
+                pronto: Owned::new(CreateEventW(None, true, false, PCWSTR::null()).unwrap()),
+                espaco: vec![0; 64],
+            }
+        };
+        let mut controle = std::fs::OpenOptions::new().write(true).open(&nome).unwrap();
+
+        let comeco = std::time::Instant::now();
+        assert_eq!(escuta.proximo(Duration::from_millis(80)), None);
+        let demorou = comeco.elapsed();
+        assert!((70..1_000).contains(&demorou.as_millis()), "{demorou:?}");
+
+        controle.write_all(&[4, 7]).unwrap();
+        assert_eq!(escuta.proximo(Duration::from_millis(500)), Some(vec![4, 7]));
+        assert_eq!(escuta.proximo(Duration::ZERO), None);
+        drop(controle);
+        assert_eq!(escuta.proximo(Duration::from_millis(500)), None);
+    }
+
     #[test]
     fn interface_que_nao_existe_nao_abre() {
         assert!(Escuta::abrir("").is_none());
