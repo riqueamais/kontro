@@ -96,6 +96,7 @@ export function Deslizante({
   passo,
   valor,
   aoMudar,
+  aoArrastar,
   rotulo = (v) => `${v}%`,
 }: {
   min: number;
@@ -103,6 +104,7 @@ export function Deslizante({
   passo: number;
   valor: number;
   aoMudar: (valor: number) => void;
+  aoArrastar?: (valor: number) => void;
   rotulo?: (valor: number) => string;
 }) {
   const linha = useLinha();
@@ -134,7 +136,11 @@ export function Deslizante({
         value={local}
         disabled={linha?.desabilitada || max <= min}
         style={{ "--preenchido": `${preenchido}%` } as React.CSSProperties}
-        onChange={(e) => setLocal(Number(e.target.value))}
+        onChange={(e) => {
+          const novo = Number(e.target.value);
+          setLocal(novo);
+          aoArrastar?.(novo);
+        }}
         onPointerUp={confirmar}
         onKeyUp={confirmar}
         onBlur={confirmar}
@@ -163,7 +169,7 @@ export function Seletor<T extends string | number>({
 }) {
   const linha = useLinha();
   const id = useId();
-  const nome = useNomeDoControle(`${id}-botao`);
+  const nome = useNomeDoControle();
   const [aberto, setAberto] = useState(false);
   const [marcado, setMarcado] = useState(0);
   const raiz = useRef<HTMLSpanElement>(null);
@@ -172,13 +178,17 @@ export function Seletor<T extends string | number>({
 
   useEffect(() => {
     if (!aberto) return;
-    setMarcado(Math.max(0, opcoes.findIndex((o) => o.valor === valor)));
     const fora = (e: PointerEvent) => {
       if (!raiz.current?.contains(e.target as Node)) setAberto(false);
     };
     document.addEventListener("pointerdown", fora, true);
     return () => document.removeEventListener("pointerdown", fora, true);
-  }, [aberto, opcoes, valor]);
+  }, [aberto]);
+
+  const abrir = () => {
+    setMarcado(Math.max(0, opcoes.findIndex((o) => o.valor === valor)));
+    setAberto(true);
+  };
 
   const escolher = (opcao: Opcao<T>) => {
     setAberto(false);
@@ -190,7 +200,7 @@ export function Seletor<T extends string | number>({
     if (!aberto) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
-        setAberto(true);
+        abrir();
       }
       return;
     }
@@ -203,11 +213,23 @@ export function Seletor<T extends string | number>({
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setMarcado((i) => Math.max(0, i - 1));
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setMarcado(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      setMarcado(opcoes.length - 1);
     } else if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       escolher(opcoes[marcado]);
     } else if (e.key === "Tab") {
       setAberto(false);
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      const letra = e.key.toLowerCase();
+      setMarcado((atual) => {
+        const seguintes = opcoes.map((_, i) => (atual + 1 + i) % opcoes.length);
+        return seguintes.find((i) => opcoes[i].rotulo.toLowerCase().startsWith(letra)) ?? atual;
+      });
     }
   };
 
@@ -215,13 +237,14 @@ export function Seletor<T extends string | number>({
     <span className="seletor" ref={raiz} onKeyDown={aoTeclar}>
       <button
         ref={botao}
-        id={`${id}-botao`}
         className="botao seletor-botao"
+        role="combobox"
         aria-haspopup="listbox"
         aria-expanded={aberto}
-        aria-controls={`${id}-lista`}
+        aria-controls={aberto ? `${id}-lista` : undefined}
+        aria-activedescendant={aberto ? `${id}-op-${marcado}` : undefined}
         disabled={linha?.desabilitada}
-        onClick={() => setAberto(!aberto)}
+        onClick={() => (aberto ? setAberto(false) : abrir())}
         {...nome}
       >
         <span>{atual?.rotulo ?? ""}</span>
@@ -237,12 +260,7 @@ export function Seletor<T extends string | number>({
         </svg>
       </button>
       {aberto && (
-        <ul
-          className="seletor-lista"
-          id={`${id}-lista`}
-          role="listbox"
-          aria-activedescendant={`${id}-op-${marcado}`}
-        >
+        <ul className="seletor-lista" id={`${id}-lista`} role="listbox" {...nome}>
           {opcoes.map((o, i) => (
             <li
               key={String(o.valor)}
@@ -269,6 +287,11 @@ const ALTURA_DA_MINI_PILULA = 4;
 
 const PASSO_DA_POSICAO = 0.05;
 const PASSO_FINO_DA_POSICAO = 0.01;
+const FOLGA_DO_ENCAIXE = 0.15;
+
+function encaixar(fracao: number): number {
+  return [0, 0.5, 1].find((ponto) => Math.abs(fracao - ponto) <= FOLGA_DO_ENCAIXE) ?? fracao;
+}
 
 export function MiniTela({
   x,
@@ -335,12 +358,26 @@ export function MiniTela({
     aoMover(limitar(alvo[0]), limitar(alvo[1]));
   };
 
+  const aoClicar = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (e.detail === 0) return;
+    const caixa = e.currentTarget.getBoundingClientRect();
+    const livreX = caixa.width - pilula.largura;
+    const livreY = caixa.height - pilula.altura;
+    if (livreX <= 0 || livreY <= 0) return;
+    aoMover(
+      encaixar(limitar((e.clientX - caixa.left - pilula.largura / 2) / livreX)),
+      encaixar(limitar((e.clientY - caixa.top - pilula.altura / 2) / livreY)),
+    );
+  };
+
   return (
     <button
       type="button"
       className={classe}
       style={estilo}
       aria-label={`Posição da pílula: ${Math.round(x * 100)}% da largura, ${Math.round(y * 100)}% da altura`}
+      title="Clique para mover a pílula"
+      onClick={aoClicar}
       onKeyDown={aoTeclar}
     >
       {miolo}
