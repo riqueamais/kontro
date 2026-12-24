@@ -542,17 +542,19 @@ jobs:
       - name: Conferir o que ficou publico
         shell: pwsh
         run: |
-          # O mesmo endereco que o app consulta. O GitHub pode levar alguns segundos para
-          # servir o arquivo novo.
+          # O mesmo endereco que o app consulta. Depois do envio o GitHub ainda serve a copia
+          # antiga, com HTTP 200, por mais de um minuto e meio: por isso a espera vai a dez.
           $instalador = Get-ChildItem src-tauri/target/release/bundle -Recurse -Filter *-setup.exe | Select-Object -First 1
           $assinatura = (Get-Content "$($instalador.FullName).sig" -Raw).Trim()
           $url = "https://github.com/${{ github.repository }}/releases/download/$env:TAG/$($instalador.Name)"
 
-          foreach ($tentativa in 1..10) {
+          foreach ($tentativa in 1..60) {
+            $servida = "nada"
             $codigo = curl.exe --silent --show-error --location --output publico.json --write-out "%{http_code}" $env:MANIFESTO_PUBLICO
             if ($LASTEXITCODE -eq 0 -and $codigo -eq "200") {
               $publico = Get-Content publico.json -Raw -Encoding utf8 | ConvertFrom-Json
               $pacote = $publico.platforms.'windows-x86_64'
+              $servida = $publico.version
               if ($publico.version -eq $env:VERSAO -and $pacote.url -eq $url -and $pacote.signature -eq $assinatura) {
                 $codigo = curl.exe --silent --show-error --location --head --output NUL --write-out "%{http_code}" $url
                 if ($LASTEXITCODE -eq 0 -and $codigo -eq "200") {
@@ -561,7 +563,7 @@ jobs:
                 }
               }
             }
-            Write-Host "Tentativa ${tentativa}: ainda nao e a $env:VERSAO (HTTP $codigo)."
+            Write-Host "Tentativa ${tentativa}: veio $servida, espero a $env:VERSAO (HTTP $codigo)."
             Start-Sleep -Seconds 10
           }
           Write-Error "$env:MANIFESTO_PUBLICO nao oferece a $env:VERSAO depois de publicar."

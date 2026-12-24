@@ -5,7 +5,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use crate::conhecidos::Conhecidos;
 use crate::dispositivo::descoberta::{self, Controle};
 use crate::dispositivo::gatt::{self, AvisoGatt, VinculoGatt};
-use crate::dispositivo::receptores::{self, Carga, Energia, Identidade, Leitor};
+use crate::dispositivo::receptores::consulta::{self, Alvo, Consultor};
+use crate::dispositivo::receptores::{self, Carga, Energia, Identidade, Leitor, Motivo};
 use crate::dispositivo::vigia::{self, Vigia};
 use crate::dispositivo::xinput::{self, Alimentacao};
 use crate::dispositivo::{gaming, hid, pnp};
@@ -61,10 +62,40 @@ struct Ligacao {
     incerta: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origem {
+    Escuta,
+    Consulta,
+}
+
+impl Origem {
+    fn validade(self) -> i64 {
+        match self {
+            Origem::Escuta => VALIDADE_DO_LEITOR_MS,
+            Origem::Consulta => consulta::VALIDADE_MS,
+        }
+    }
+
+    fn atual_por(self) -> i64 {
+        match self {
+            Origem::Escuta => INTERVALO_SEM_BLUETOOTH_MS * 2,
+            Origem::Consulta => consulta::ATUAL_POR_MS,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Resposta {
     carga: Carga,
     em: i64,
+    origem: Origem,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CargaAchada {
+    leitura: Leitura,
+    em: i64,
+    incerta: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -79,6 +110,7 @@ struct Registro {
     via: Via,
     via_desde: i64,
     resposta: Option<Resposta>,
+    receptor_vazio_em: Option<i64>,
 }
 
 impl Registro {
@@ -86,15 +118,51 @@ impl Registro {
         self.tentativa.map_or(true, |t| agora - t >= INTERVALO_SEM_BLUETOOTH_MS)
     }
 
-    fn guardar_resposta(&mut self, carga: Carga, agora: i64) {
+    fn guardar_resposta(&mut self, carga: Carga, agora: i64, origem: Origem) {
         let energia = carga.energia.depois_de(self.energia(agora));
-        self.resposta = Some(Resposta { carga: Carga { energia, ..carga }, em: agora });
+        self.resposta = Some(Resposta { carga: Carga { energia, ..carga }, em: agora, origem });
+    }
+
+    fn receber_consulta(&mut self, resultado: Result<Carga, Motivo>, agora: i64) {
+        match resultado {
+            Ok(carga) => {
+                self.guardar_resposta(carga, agora, Origem::Consulta);
+                self.receptor_vazio_em = None;
+                self.tentativa = None;
+            }
+            Err(Motivo::ControleDesligado) => {
+                self.resposta = None;
+                self.receptor_vazio_em = Some(agora);
+            }
+            Err(_) => {}
+        }
+    }
+
+    fn largar_resposta(&mut self) {
+        self.resposta = None;
+        self.receptor_vazio_em = None;
+    }
+
+    fn receptor_vazio(&self, agora: i64) -> bool {
+        self.receptor_vazio_em
+            .is_some_and(|em| (0..Origem::Consulta.validade()).contains(&(agora - em)))
+    }
+
+    fn resposta_valida(&self, agora: i64) -> Option<Resposta> {
+        self.resposta.filter(|r| (0..r.origem.validade()).contains(&(agora - r.em)))
     }
 
     fn energia(&self, agora: i64) -> Option<Energia> {
-        self.resposta
-            .filter(|r| (0..VALIDADE_DO_LEITOR_MS).contains(&(agora - r.em)))
-            .map(|r| r.carga.energia)
+        self.resposta_valida(agora).map(|r| r.carga.energia)
+    }
+
+    fn consulta_em_dia(&self, agora: i64) -> bool {
+        self.resposta_valida(agora).is_some_and(|r| r.origem == Origem::Consulta)
+    }
+
+    fn respondeu_sem_numero(&self, agora: i64) -> bool {
+        self.precisao == Precisao::Exata
+            && self.resposta_valida(agora).is_some_and(|r| !r.carga.leitura.tem())
     }
 
     fn carga_ouvida_agora(&self, agora: i64) -> Option<Leitura> {
@@ -106,6 +174,7 @@ pub struct Monitor {
     conhecidos: Conhecidos,
     historico: History,
     leituras: HashMap<String, Registro>,
+    consultor: Consultor,
 
     vinculo: Option<VinculoGatt>,
     envio: Sender<AvisoGatt>,
@@ -158,6 +227,7 @@ impl Monitor {
             conhecidos,
             historico,
             leituras,
+            consultor: Consultor::novo(),
             vinculo: None,
             envio,
             recebimento,
@@ -215,15 +285,24 @@ impl Monitor {
             self.conhecidos.itens().iter().map(|c| c.como_controle()).collect();
 
         for controle in &controles {
-            self.escutar(controle, agora);
+            self.ouvir(controle, agora);
+        }
+        for (chave, resultado) in self.consultor.recolher(agora) {
+            if let Some(registro) = self.leituras.get_mut(&chave) {
+                registro.receber_consulta(resultado, agora);
+            }
         }
         let ligacoes: Vec<Ligacao> = controles.iter().map(|c| self.ligacao_do(c, agora)).collect();
         let modos: Vec<Via> = ligacoes.iter().map(|l| l.via).collect();
 
         if !self.retomou {
             self.retomou = true;
-            for (controle, modo) in controles.iter().zip(&modos) {
-                self.historico.retomar(&controle.chave(), agora, *modo);
+            for (controle, ligacao) in controles.iter().zip(&ligacoes) {
+                let chave = controle.chave();
+                let antes = self.historico.ultimo(&chave).and_then(|a| a.via);
+                let consultado = quem_consultar(&self.presentes, controle).is_some();
+                let via = via_para_retomar(*ligacao, consultado, antes);
+                self.historico.retomar(&chave, agora, via);
             }
         }
         for (controle, modo) in controles.iter().zip(&modos) {
@@ -322,20 +401,38 @@ impl Monitor {
         self.pareados_em = 0;
         self.ultima_gravacao = 0;
         self.tentativas_de_vinculo.clear();
+        self.consultor.recomecar();
         for registro in self.leituras.values_mut() {
             registro.tentativa = None;
+            registro.receptor_vazio_em = None;
+        }
+    }
+
+    fn ouvir(&mut self, controle: &Controle, agora: i64) {
+        let chave = controle.chave();
+        if self.tem_o_vinculo(controle) {
+            self.consultor.largar(&chave);
+            return;
+        }
+        if quem_escutar(&self.presentes, controle).is_some() {
+            self.consultor.largar(&chave);
+            self.escutar(controle, agora);
+            return;
+        }
+        let registro = self.leituras.entry(chave.clone()).or_default();
+        let Some(alvo) = quem_consultar(&self.presentes, controle) else {
+            self.consultor.largar(&chave);
+            registro.largar_resposta();
+            return;
+        };
+        if self.consultor.acompanhar(&chave, alvo, agora) {
+            registro.largar_resposta();
         }
     }
 
     fn escutar(&mut self, controle: &Controle, agora: i64) {
-        if self.tem_o_vinculo(controle) {
-            return;
-        }
         let chave = controle.chave();
         let Some((leitor, pid, presente)) = quem_escutar(&self.presentes, controle) else {
-            if let Some(registro) = self.leituras.get_mut(&chave) {
-                registro.resposta = None;
-            }
             return;
         };
         let registro = self.leituras.entry(chave).or_default();
@@ -344,12 +441,14 @@ impl Monitor {
         }
         let exame = receptores::escutar(leitor, pid, &presente.id_hid, presente.por_bluetooth());
         if let Ok(carga) = exame.resultado {
-            registro.guardar_resposta(carga, agora);
+            registro.guardar_resposta(carga, agora, Origem::Escuta);
         }
     }
 
     fn ligacao_do(&self, controle: &Controle, agora: i64) -> Ligacao {
-        let energia = self.leituras.get(&controle.chave()).and_then(|r| r.energia(agora));
+        let registro = self.leituras.get(&controle.chave());
+        let energia = registro.and_then(|r| r.energia(agora));
+        let receptor_vazio = registro.is_some_and(|r| r.receptor_vazio(agora));
         let mut incerta = false;
         let presenca = presenca_de(&self.presentes, controle);
         let endereco = controle.endereco;
@@ -364,6 +463,7 @@ impl Monitor {
                 let sozinho = self.so_um_sem_bluetooth();
                 let da_microsoft = presente.vid() == Some(VID_DA_MICROSOFT);
                 let ligacao = ligacao_sem_bluetooth(
+                    receptor_vazio,
                     energia,
                     via_sem_bluetooth(alimentacao, sozinho, presente.por_usb()),
                     da_microsoft && alimentacao.algum_no_cabo,
@@ -443,6 +543,7 @@ impl Monitor {
         }
         self.historico.trocar_chaves(&trocas);
         trocar_chaves_das_leituras(&mut self.leituras, &trocas);
+        self.consultor.trocar_chaves(&trocas);
         self.trocas_de_chave.extend(trocas);
     }
 
@@ -547,50 +648,13 @@ impl Monitor {
 
         let anterior = self.leituras.get(&chave).cloned().unwrap_or_default();
 
-        let desta_ligacao = anterior.via_desde - FOLGA_DA_LIGACAO_MS;
-        let piso = anterior.em.map_or(desta_ligacao, |em| em.max(desta_ligacao));
-
-        let mut momento = None;
-        let mut incerto = false;
-        let mut leitura = hid::ler(&controle.id_hid);
-        let mut nos: Option<Vec<pnp::NoDeBateria>> = None;
-
-        if !leitura.tem() {
-            leitura = anterior.carga_ouvida_agora(agora).unwrap_or(leitura);
-        }
-        if !leitura.tem() {
-            let lista = nos.get_or_insert_with(pnp::nos_com_bateria);
-            if let Some(c) = pnp::por_instancia(lista, &controle.id_instancia, Some(piso)) {
-                if let Some(valor) = aceitar_guardada(&c, &anterior) {
-                    leitura = Leitura::exata(valor);
-                    momento = c.medido_em;
-                    incerto = c.medido_em.is_none();
-                }
-            }
-        }
-        if !leitura.tem() && controle.slot_xinput >= 0 {
-            if let Some(n) = xinput::carga_do_slot(controle.slot_xinput as u32) {
-                leitura = Leitura::degrau(n);
-            }
-        }
-        if !leitura.tem() && pode_ser_o_unico_slot(&self.presentes, controle, modo) {
-            if let Some(n) = xinput::carga_do_unico_slot() {
-                leitura = Leitura::degrau(n);
-            }
-        }
-        if !leitura.tem() {
-            let lista = nos.get_or_insert_with(pnp::nos_com_bateria);
-            if let Some(c) = pnp::por_container(lista, &controle.container, Some(piso)) {
-                if let Some(valor) = aceitar_guardada(&c, &anterior) {
-                    leitura = Leitura::exata(valor);
-                    momento = c.medido_em;
-                    incerto = c.medido_em.is_none();
-                }
-            }
-        }
-        if !leitura.tem() {
+        let perguntado = self.perguntado(controle);
+        let Some(achada) = achar_carga(&anterior, perguntado, agora, || {
+            self.procurar_carga(controle, &anterior, modo, agora)
+        }) else {
             return;
-        }
+        };
+        let CargaAchada { leitura, em, incerta } = achada;
 
         let registro = self.leituras.entry(chave.clone()).or_default();
         if leitura.precisao == Precisao::Aproximada
@@ -600,22 +664,74 @@ impl Monitor {
             return;
         }
 
-        let em = momento.map(|m| m.min(agora)).unwrap_or(agora);
         registro.em = Some(em);
         registro.precisao = leitura.precisao;
         registro.provisorio = false;
-        registro.incerto = incerto;
+        registro.incerto = incerta;
 
         if leitura.precisao == Precisao::Exata {
             registro.percentual = Some(leitura.valor);
             registro.nivel = None;
-            if !incerto {
+            if !incerta {
                 self.historico.adicionar(&chave, leitura.valor, em, modo);
             }
         } else {
             registro.nivel = Some(leitura.valor);
             registro.percentual = None;
         }
+    }
+
+    fn perguntado(&self, controle: &Controle) -> bool {
+        quem_escutar(&self.presentes, controle).is_none()
+            && pode_responder(
+                quem_consultar(&self.presentes, controle).as_ref(),
+                self.consultor.falha(&controle.chave()),
+            )
+    }
+
+    fn procurar_carga(
+        &self,
+        controle: &Controle,
+        anterior: &Registro,
+        modo: Via,
+        agora: i64,
+    ) -> Option<CargaAchada> {
+        let de_agora = |leitura| Some(CargaAchada { leitura, em: agora, incerta: false });
+        let guardada = |carga: pnp::CargaGuardada| {
+            let valor = aceitar_guardada(&carga, anterior)?;
+            Some(CargaAchada {
+                leitura: Leitura::exata(valor),
+                em: carga.medido_em.map_or(agora, |m| m.min(agora)),
+                incerta: carga.medido_em.is_none(),
+            })
+        };
+
+        let leitura = hid::ler(&controle.id_hid);
+        if leitura.tem() {
+            return de_agora(leitura);
+        }
+        if let Some(leitura) = anterior.carga_ouvida_agora(agora).filter(Leitura::tem) {
+            return de_agora(leitura);
+        }
+
+        let desta_ligacao = anterior.via_desde - FOLGA_DA_LIGACAO_MS;
+        let piso = Some(anterior.em.map_or(desta_ligacao, |em| em.max(desta_ligacao)));
+        let nos = pnp::nos_com_bateria();
+        if let Some(achada) =
+            pnp::por_instancia(&nos, &controle.id_instancia, piso).and_then(guardada)
+        {
+            return Some(achada);
+        }
+        let do_slot = u32::try_from(controle.slot_xinput).ok().and_then(xinput::carga_do_slot);
+        let do_xinput = do_slot.or_else(|| {
+            pode_ser_o_unico_slot(&self.presentes, controle, modo)
+                .then(xinput::carga_do_unico_slot)
+                .flatten()
+        });
+        if let Some(nivel) = do_xinput {
+            return de_agora(Leitura::degrau(nivel));
+        }
+        pnp::por_container(&nos, &controle.container, piso).and_then(guardada)
     }
 
     fn marcar_via(&mut self, chave: &str, modo: Via, agora: i64) {
@@ -670,12 +786,14 @@ impl Monitor {
         let ao_vivo = ao_vivo(&registro, no_radio.then_some(desta_ligacao), agora);
 
         let identidade = presenca_de(&self.presentes, controle).and_then(Controle::identidade);
+        let falha = self.consultor.falha(&chave);
 
         EstadoDoControle::montar(Bruto {
             via: modo,
             cabo_incerto: ligacao.incerta,
-            tem_leitor: quem_escutar(&self.presentes, controle).is_some(),
-            guia: identidade.and_then(|quem| receptores::guias::para(quem, modo)),
+            tem_leitor: self.perguntado(controle)
+                || quem_escutar(&self.presentes, controle).is_some(),
+            guia: identidade.and_then(|quem| receptores::guias::para(quem, modo, falha)),
             percentual: registro.percentual,
             precisao: registro.precisao,
             nivel: registro.nivel,
@@ -732,6 +850,7 @@ impl Monitor {
         for registro in self.leituras.values_mut() {
             registro.tentativa = None;
         }
+        self.consultor.antecipar();
 
         self.reler_vinculo(agora);
         self.tentativas_de_vinculo.clear();
@@ -751,6 +870,7 @@ impl Monitor {
         }
         self.historico.esquecer(chave);
         self.leituras.remove(chave);
+        self.consultor.largar(chave);
         self.presentes.retain(|p| p.chave() != chave);
 
         if self.vinculo.as_ref().map(|v| format!("{:012x}", v.endereco()))
@@ -818,7 +938,15 @@ fn via_sem_bluetooth(alimentacao: Alimentacao, sozinho: bool, por_usb: bool) -> 
     }
 }
 
-fn ligacao_sem_bluetooth(energia: Option<Energia>, palpite: Via, confirmado: bool) -> Ligacao {
+fn ligacao_sem_bluetooth(
+    receptor_vazio: bool,
+    energia: Option<Energia>,
+    palpite: Via,
+    confirmado: bool,
+) -> Ligacao {
+    if receptor_vazio {
+        return Ligacao { via: Via::Desligado, incerta: false };
+    }
     match energia {
         Some(Energia::NaBateria) => Ligacao { via: Via::SemFio, incerta: false },
         Some(Energia::Carregando | Energia::NoCabo) => Ligacao { via: Via::Cabo, incerta: false },
@@ -836,6 +964,42 @@ fn quem_escutar<'a>(
         let quem = Identidade::de(&p.id_hid)?;
         Some((quem.leitor()?, quem.pid, p))
     })
+}
+
+fn quem_consultar(presentes: &[Controle], controle: &Controle) -> Option<Alvo> {
+    let serve = |p: &&Controle| !p.por_bluetooth() && p.identidade().is_some();
+    let (presente, quem) = presentes
+        .iter()
+        .filter(|p| p.mesmo_aparelho(controle))
+        .filter(serve)
+        .filter_map(|p| Some((p, p.identidade()?)))
+        .find(|(_, quem)| quem.modelo_que_responde().is_some())?;
+    let iguais = presentes.iter().filter(serve).filter(|p| p.identidade() == Some(quem));
+    Some(Alvo::novo(quem, &presente.container, um_aparelho_so(iguais).is_some()))
+}
+
+fn pode_responder(alvo: Option<&Alvo>, falha: Option<Motivo>) -> bool {
+    alvo.is_some() && falha != Some(Motivo::OutroModelo)
+}
+
+fn achar_carga(
+    anterior: &Registro,
+    perguntado: bool,
+    agora: i64,
+    procurar: impl FnOnce() -> Option<CargaAchada>,
+) -> Option<CargaAchada> {
+    if perguntado || anterior.consulta_em_dia(agora) {
+        let leitura = anterior.carga_ouvida_agora(agora).filter(Leitura::tem)?;
+        return Some(CargaAchada { leitura, em: agora, incerta: false });
+    }
+    procurar()
+}
+
+fn via_para_retomar(ligacao: Ligacao, consultado: bool, antes: Option<Via>) -> Via {
+    match antes {
+        Some(antes) if ligacao.incerta && consultado => antes,
+        _ => ligacao.via,
+    }
 }
 
 fn pode_ser_o_unico_slot(presentes: &[Controle], controle: &Controle, modo: Via) -> bool {
@@ -862,12 +1026,12 @@ fn silencio_pede_releitura(notifica: bool, silencio: i64) -> bool {
 
 fn ao_vivo(registro: &Registro, ligado_no_radio_desde: Option<i64>, agora: i64) -> bool {
     let Some(em) = registro.em else { return false };
-    if registro.provisorio || registro.incerto {
+    if registro.provisorio || registro.incerto || registro.respondeu_sem_numero(agora) {
         return false;
     }
     match ligado_no_radio_desde {
         Some(desde) => em >= desde,
-        None => agora - em < INTERVALO_SEM_BLUETOOTH_MS * 2,
+        None => agora - em < registro.resposta.map_or(Origem::Escuta, |r| r.origem).atual_por(),
     }
 }
 
@@ -1018,11 +1182,11 @@ mod testes {
 
     #[test]
     fn sem_quem_confirme_o_cabo_e_so_um_palpite() {
-        let palpite = |confirmado| ligacao_sem_bluetooth(None, Via::Cabo, confirmado);
+        let palpite = |confirmado| ligacao_sem_bluetooth(false, None, Via::Cabo, confirmado);
         assert_eq!(palpite(false), Ligacao { via: Via::Cabo, incerta: true });
         assert_eq!(palpite(true), Ligacao { via: Via::Cabo, incerta: false });
         assert_eq!(
-            ligacao_sem_bluetooth(None, Via::SemFio, false),
+            ligacao_sem_bluetooth(false, None, Via::SemFio, false),
             Ligacao { via: Via::SemFio, incerta: false }
         );
     }
@@ -1030,12 +1194,12 @@ mod testes {
     #[test]
     fn o_leitor_manda_mais_que_o_xinput_e_o_usb() {
         for palpite in [Via::Cabo, Via::SemFio] {
-            let com = |energia| ligacao_sem_bluetooth(Some(energia), palpite, false);
+            let com = |energia| ligacao_sem_bluetooth(false, Some(energia), palpite, false);
             assert_eq!(com(Energia::NaBateria), Ligacao { via: Via::SemFio, incerta: false });
             assert_eq!(com(Energia::Carregando), Ligacao { via: Via::Cabo, incerta: false });
             assert_eq!(com(Energia::NoCabo), Ligacao { via: Via::Cabo, incerta: false });
         }
-        let cheio = ligacao_sem_bluetooth(Some(Energia::Indefinida), Via::Cabo, false);
+        let cheio = ligacao_sem_bluetooth(false, Some(Energia::Indefinida), Via::Cabo, false);
         assert_eq!(cheio, Ligacao { via: Via::Cabo, incerta: true });
     }
 
@@ -1047,7 +1211,7 @@ mod testes {
     fn a_ultima_resposta_do_leitor_segura_a_via_entre_as_leituras() {
         let inicio = 1_000_000;
         let mut registro = Registro::default();
-        registro.guardar_resposta(ouvida(60, Energia::NaBateria), inicio);
+        registro.guardar_resposta(ouvida(60, Energia::NaBateria), inicio, Origem::Escuta);
 
         let duas_falhas = inicio + INTERVALO_SEM_BLUETOOTH_MS * 3;
         assert_eq!(registro.energia(inicio + 2_000), Some(Energia::NaBateria));
@@ -1061,10 +1225,10 @@ mod testes {
     #[test]
     fn a_carga_cheia_nao_faz_a_via_piscar() {
         let mut registro = Registro::default();
-        registro.guardar_resposta(ouvida(99, Energia::Carregando), 1_000);
-        registro.guardar_resposta(ouvida(100, Energia::Indefinida), 21_000);
+        registro.guardar_resposta(ouvida(99, Energia::Carregando), 1_000, Origem::Escuta);
+        registro.guardar_resposta(ouvida(100, Energia::Indefinida), 21_000, Origem::Escuta);
         assert_eq!(registro.energia(21_000), Some(Energia::NoCabo));
-        registro.guardar_resposta(ouvida(99, Energia::NaBateria), 41_000);
+        registro.guardar_resposta(ouvida(99, Energia::NaBateria), 41_000, Origem::Escuta);
         assert_eq!(registro.energia(41_000), Some(Energia::NaBateria));
     }
 
@@ -1087,6 +1251,164 @@ mod testes {
         let (leitor, pid, _) = quem_escutar(&presentes, &salvo).unwrap();
         assert_eq!((leitor.nome, pid), ("8BitDo", 0x6012));
         assert!(quem_escutar(&[], &salvo).is_none());
+    }
+
+    fn consultado(vid_pid: &str, container: &str, slot_xinput: i32) -> Controle {
+        Controle {
+            id_instancia: format!(r"USB\{vid_pid}&MI_00\7&1"),
+            container: container.into(),
+            slot_xinput,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn o_controle_que_so_aparece_no_xinput_tambem_e_perguntado() {
+        let nova = consultado("VID_3537&PID_1098", "c1", 0);
+        let quem = Identidade { vid: 0x3537, pid: 0x1098 };
+        assert_eq!(
+            quem_consultar(std::slice::from_ref(&nova), &salvo(0, "c1")),
+            Some(Alvo::novo(quem, "c1", true))
+        );
+        assert_eq!(quem_consultar(&[], &nova), None);
+
+        let xbox = consultado("VID_045E&PID_028E", "c2", 1);
+        assert_eq!(quem_consultar(std::slice::from_ref(&xbox), &xbox), None);
+        let no_ar = presente(
+            "HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&00023537_PID&1098#8&1#",
+            "c3",
+            0,
+        );
+        assert_eq!(quem_consultar(std::slice::from_ref(&no_ar), &no_ar), None);
+    }
+
+    #[test]
+    fn dois_controles_iguais_nao_contam_como_um() {
+        let um = consultado("VID_3537&PID_1098", "", 0);
+        let outro = consultado("VID_3537&PID_1098", "", 1);
+        let quem = Identidade { vid: 0x3537, pid: 0x1098 };
+        let presentes = [um.clone(), outro];
+        assert_eq!(quem_consultar(&presentes, &um), Some(Alvo::novo(quem, "", false)));
+        assert_eq!(quem_consultar(&presentes[..1], &um), Some(Alvo::novo(quem, "", true)));
+    }
+
+    #[test]
+    fn entre_uma_consulta_e_outra_a_via_e_a_carga_nao_piscam() {
+        let inicio = 1_000_000;
+        let mut registro = Registro { tentativa: Some(inicio - 1), ..Default::default() };
+        registro.receber_consulta(Ok(ouvida(60, Energia::NaBateria)), inicio);
+        assert!(registro.vez_de_ler(inicio), "a resposta entra neste ciclo");
+        assert_eq!(registro.carga_ouvida_agora(inicio), Some(Leitura::exata(60)));
+
+        let lido = Registro { em: Some(inicio), ..registro.clone() };
+        for segundos in [2, 45, 65, 125] {
+            let agora = inicio + segundos * 1_000;
+            assert_eq!(registro.energia(agora), Some(Energia::NaBateria), "{segundos} s");
+            assert!(ao_vivo(&lido, None, agora), "{segundos} s");
+        }
+        registro.receber_consulta(Err(Motivo::SemRelatorio), inicio + 60_000);
+        registro.receber_consulta(Err(Motivo::NaoEscreveu), inicio + 120_000);
+        assert_eq!(registro.energia(inicio + 245_000), Some(Energia::NaBateria));
+        assert!(!ao_vivo(&lido, None, inicio + 140_000));
+        assert_eq!(registro.energia(inicio + 300_000), None);
+    }
+
+    #[test]
+    fn enquanto_a_consulta_vale_nenhuma_outra_fonte_troca_a_carga() {
+        let mut perguntado = Registro::default();
+        assert!(!perguntado.consulta_em_dia(1_000));
+        perguntado.receber_consulta(Ok(ouvida(88, Energia::NaBateria)), 1_000);
+        assert!(perguntado.consulta_em_dia(1_000 + 240_000));
+        assert!(!perguntado.consulta_em_dia(1_000 + consulta::VALIDADE_MS));
+
+        let mut escutado = Registro::default();
+        escutado.guardar_resposta(ouvida(88, Energia::NaBateria), 1_000, Origem::Escuta);
+        assert!(!escutado.consulta_em_dia(1_000), "quem e escutado segue como antes");
+    }
+
+    #[test]
+    fn a_carga_de_quem_e_perguntado_so_vem_da_resposta_dele() {
+        let nao_procura = || panic!("aceitou a carga que o Windows chuta");
+        let cheia = CargaAchada { leitura: Leitura::degrau(3), em: 1_000, incerta: false };
+
+        let antes_da_primeira = Registro { em: Some(1), ..com_hora(15) };
+        assert_eq!(achar_carga(&antes_da_primeira, true, 1_000, nao_procura), None);
+
+        let mut respondeu = Registro::default();
+        respondeu.receber_consulta(Ok(ouvida(88, Energia::NaBateria)), 1_000);
+        let certa = CargaAchada { leitura: Leitura::exata(88), em: 1_000, incerta: false };
+        assert_eq!(achar_carga(&respondeu, true, 1_000, nao_procura), Some(certa));
+        assert_eq!(achar_carga(&respondeu, true, 21_000, nao_procura), None);
+        assert_eq!(achar_carga(&respondeu, false, 21_000, nao_procura), None);
+        let vencida = 1_000 + consulta::VALIDADE_MS;
+        assert_eq!(achar_carga(&respondeu, true, vencida, nao_procura), None);
+
+        let mut sem_numero = com_hora(15);
+        let carregando = Carga { leitura: Leitura::VAZIA, energia: Energia::Carregando };
+        sem_numero.receber_consulta(Ok(carregando), 1_000);
+        assert_eq!(achar_carga(&sem_numero, true, 1_000, nao_procura), None);
+
+        assert_eq!(achar_carga(&com_hora(15), false, 1_000, || Some(cheia)), Some(cheia));
+    }
+
+    #[test]
+    fn controle_de_outro_modelo_nao_fica_esperando_resposta() {
+        let alvo = Alvo::novo(Identidade { vid: 0x3537, pid: 0x0575 }, "c1", true);
+        assert!(pode_responder(Some(&alvo), None));
+        assert!(pode_responder(Some(&alvo), Some(Motivo::NaoEscreveu)));
+        assert!(!pode_responder(Some(&alvo), Some(Motivo::OutroModelo)));
+        assert!(!pode_responder(None, None));
+    }
+
+    #[test]
+    fn receptor_vazio_manda_mais_que_o_palpite_do_windows() {
+        let desligado = Ligacao { via: Via::Desligado, incerta: false };
+        for palpite in [Via::Cabo, Via::SemFio] {
+            assert_eq!(ligacao_sem_bluetooth(true, None, palpite, false), desligado);
+        }
+    }
+
+    #[test]
+    fn carregando_sem_numero_guarda_a_ultima_carga_como_antiga() {
+        let mut registro = Registro { em: Some(10_000), ..com_hora(60) };
+        registro.receber_consulta(Ok(ouvida(60, Energia::NaBateria)), 10_000);
+        assert!(ao_vivo(&registro, None, 60_000));
+
+        let sem_numero = Carga { leitura: Leitura::VAZIA, energia: Energia::Carregando };
+        registro.receber_consulta(Ok(sem_numero), 70_000);
+        assert_eq!(registro.energia(70_000), Some(Energia::Carregando));
+        assert!(!registro.carga_ouvida_agora(70_000).unwrap().tem());
+        assert!(!ao_vivo(&registro, None, 70_000));
+        assert_eq!(registro.percentual, Some(60));
+
+        registro.receber_consulta(Ok(ouvida(80, Energia::NaBateria)), 130_000);
+        assert!(ao_vivo(&Registro { em: Some(130_000), ..registro }, None, 131_000));
+    }
+
+    #[test]
+    fn receptor_sem_controle_e_controle_desligado_e_nao_carga_zero() {
+        let mut registro = com_hora(60);
+        registro.receber_consulta(Ok(ouvida(60, Energia::NaBateria)), 10_000);
+        registro.receber_consulta(Err(Motivo::ControleDesligado), 70_000);
+        assert!(registro.receptor_vazio(70_000) && registro.receptor_vazio(130_000));
+        assert_eq!(registro.energia(70_000), None);
+        assert_eq!(registro.percentual, Some(60));
+
+        registro.receber_consulta(Err(Motivo::SemRelatorio), 130_000);
+        assert!(registro.receptor_vazio(130_000), "uma falha nao liga o controle");
+        assert!(!registro.receptor_vazio(70_000 + consulta::VALIDADE_MS));
+        registro.receber_consulta(Ok(ouvida(50, Energia::NaBateria)), 190_000);
+        assert!(!registro.receptor_vazio(190_000));
+    }
+
+    #[test]
+    fn reabrir_o_app_antes_da_primeira_resposta_nao_parte_a_sessao() {
+        let palpite = Ligacao { via: Via::Cabo, incerta: true };
+        let certa = Ligacao { via: Via::Cabo, incerta: false };
+        assert_eq!(via_para_retomar(palpite, true, Some(Via::SemFio)), Via::SemFio);
+        assert_eq!(via_para_retomar(palpite, false, Some(Via::SemFio)), Via::Cabo);
+        assert_eq!(via_para_retomar(certa, true, Some(Via::SemFio)), Via::Cabo);
+        assert_eq!(via_para_retomar(palpite, true, None), Via::Cabo);
     }
 
     #[test]

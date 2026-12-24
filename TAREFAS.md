@@ -483,7 +483,36 @@ como faixa escura. **Lição:** fundo opaco em janela com Mica se confere no app
 
 ---
 
+### 51. A beta 82 saiu certa e o run ficou vermelho
+
+**Causa:** a conferência final esperava 100 s pelo manifesto novo, e o GitHub ainda servia a
+cópia antiga com HTTP 200. Medido na reexecução: 21 s depois do envio o endereço público ainda
+levava ao arquivo anterior. **Correção:** a espera vai a dez minutos e o log diz qual versão veio.
+
+## Resolvido na T141
+
+### 49. Bateria de GameSir e Flydigi pelo receptor
+
+**Causa:** os dois só respondem a um pedido de leitura, e a T135 só escutava. **Correção:** o app
+pergunta, com uma lista fechada de pedidos tirada de projetos MIT e do SDL. Ainda sem prova em
+aparelho com o Kontro.
+
+### 52. Controle que informa de 20 em 20 ganhava consumo inventado
+
+**Causa:** a média da semana contava o tempo de uma queda só e ignorava as sessões sem queda.
+Simulado com gasto de 10 por hora e 70 minutos por dia, dava 17. Um degrau que ia e voltava
+também contava como bateria trocada. **Correção:** nesses controles a conta vai da primeira à
+última queda, e sem duas quedas o app diz que está medindo.
+
 ## Em aberto
+
+### 53. Receptor vazio com o canal ocupado volta a aparecer como ligado
+
+Se o receptor disse que está sem controle e, depois, o programa do fabricante segura o canal por
+mais de 4 min, o app deixa de saber e mostra "ligado por USB", com um aviso de "conectado" que
+não aconteceu. **Não foi mexido:** renovar o "desligado" a cada recusa esconderia, enquanto o
+programa estivesse aberto, um controle que a pessoa ligou e está usando. Vale rever com um
+aparelho na mão.
 
 ### 23. Limiar e aviso por controle
 
@@ -526,12 +555,6 @@ valores, no `tokens.css`. O módulo gerado já expõe os do Rust, e a `Marca` us
 o `tokens.css` continua com a cópia dele, porque é a camada CSS do sistema de design, e
 gerar token de tema a partir do gerador de ícones inverte a hierarquia. São cinco valores;
 se divergirem, aparece na tela.
-
-### 49. Bateria de GameSir e Flydigi pelo receptor
-
-Os dois só respondem a um pedido de leitura, e a T135 só escuta. Há projetos abertos que já
-fazem isso: [Battery Hub](https://github.com/battery-hub/battery-hub) e
-[GamesirBatteryTray](https://github.com/WWWyyy452/GamesirBatteryTray), os dois MIT.
 
 ### 50. Bluetooth fora da thread do ciclo
 

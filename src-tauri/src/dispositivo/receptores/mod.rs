@@ -1,3 +1,4 @@
+pub mod consulta;
 mod escuta;
 pub mod guias;
 mod hori;
@@ -54,6 +55,11 @@ pub enum Motivo {
     ControleDesligado,
     Parado,
     CrcErrado,
+    SemCanal,
+    CanalAmbiguo,
+    NaoEscreveu,
+    OutroModelo,
+    Cancelada,
 }
 
 impl Motivo {
@@ -68,6 +74,11 @@ impl Motivo {
             Motivo::ControleDesligado => "o receptor diz que o controle esta desligado",
             Motivo::Parado => "relatorios parados: controle desligado ou dormindo",
             Motivo::CrcErrado => "a soma de verificacao nao confere",
+            Motivo::SemCanal => "o canal do fabricante nao apareceu",
+            Motivo::CanalAmbiguo => "mais de um canal possivel, sem como saber de qual controle e",
+            Motivo::NaoEscreveu => "o canal recusou o pedido; outro programa pode estar usando",
+            Motivo::OutroModelo => "o receptor diz que o controle e de outro modelo",
+            Motivo::Cancelada => "consulta cancelada",
         }
     }
 }
@@ -149,10 +160,10 @@ fn numero_depois(id: &str, marca: &str) -> Option<u16> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Exame {
+pub struct Exame<T = Carga> {
     pub tamanho: Option<usize>,
     pub id: Option<u8>,
-    pub resultado: Result<Carga, Motivo>,
+    pub resultado: Result<T, Motivo>,
 }
 
 pub fn escutar(leitor: &Leitor, pid: u16, id_hid: &str, por_bluetooth: bool) -> Exame {
@@ -256,7 +267,7 @@ mod testes {
         for (vid, pid) in [(0x2dc8, 0x301b), (0x2dc8, 0x301c), (0x2dc8, 0x301d)] {
             assert_eq!(leitor(vid, pid), None, "o Ultimate 2C nao informa a carga");
         }
-        assert_eq!(leitor(0x37d7, 0x2401), None);
+        assert_eq!(leitor(0x37d7, 0x2401), None, "o Flydigi e perguntado, nao escutado");
         assert_eq!(leitor(0x054c, 0x6012), None, "o id de um fabricante nao vale para outro");
     }
 

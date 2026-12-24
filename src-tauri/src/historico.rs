@@ -135,6 +135,7 @@ const FATIA_QUE_BATIZA_A_SESSAO: f64 = 0.6;
 const PAUSA_QUE_NAO_ENCERRA_A_PARTIDA_MS: i64 = 5 * 60 * 1000;
 const QUEDA_QUE_SUSTENTA_UMA_PROJECAO: f64 = 5.0;
 const DEGRAU_GROSSO: i32 = 10;
+const DEGRAU_DE_VINTE: i32 = 20;
 const PAUSA_QUE_NAO_ENCERRA_A_SESSAO_MS: i64 = 5 * 60 * 1000;
 const INTERVALO_ENTRE_VISTOS_MS: i64 = 5 * 60 * 1000;
 
@@ -710,9 +711,17 @@ fn troca_de_bateria(serie: &[Amostra], i: usize) -> bool {
     if antes.no_cabo() || depois.no_cabo() {
         return false;
     }
+    if voltou_um_degrau(&serie[..i], antes.p, depois.p) {
+        return false;
+    }
     let vinha_subindo = i > 0 && antes.p > serie[i - 1].p;
     let segue_subindo = i + 2 < serie.len() && serie[i + 2].p > depois.p;
     !vinha_subindo && !segue_subindo
+}
+
+fn voltou_um_degrau(passado: &[Amostra], antes: i32, depois: i32) -> bool {
+    let saiu_de = passado.iter().rev().find(|a| a.p != antes).map(|a| a.p);
+    saiu_de == Some(depois) && depois - antes == DEGRAU_DE_VINTE
 }
 
 fn ultima_troca(serie: &[Amostra]) -> Option<i64> {
@@ -755,12 +764,24 @@ fn descargas(serie: &[Amostra]) -> Vec<Descarga> {
             fim += 1;
         }
 
-        let queda = (serie[inicio].p - serie[fim].p) as f64;
-        let horas = (serie[fim].t - serie[inicio].t) as f64 / 3_600_000.0;
+        let mut ate = fim;
+        let de_vinte_em_vinte = serie[i..=fim].windows(2).all(|par| {
+            let queda = par[0].p - par[1].p;
+            queda == 0 || queda >= DEGRAU_DE_VINTE
+        });
+        if de_vinte_em_vinte {
+            inicio = i + 1;
+            while ate > inicio && serie[ate - 1].p == serie[ate].p {
+                ate -= 1;
+            }
+        }
+
+        let queda = (serie[inicio].p - serie[ate].p) as f64;
+        let horas = (serie[ate].t - serie[inicio].t) as f64 / 3_600_000.0;
         if queda > 0.0 && horas >= HORAS_MINIMAS_POR_TRECHO {
             let taxa = queda / horas;
             if TAXA_PLAUSIVEL.contains(&taxa) {
-                saida.push(Descarga { fim: serie[fim].t, queda, horas });
+                saida.push(Descarga { fim: serie[ate].t, queda, horas });
             }
         }
 
@@ -1562,6 +1583,10 @@ mod testes {
     }
 
     fn semana_em_degraus_de_dez(minutos_por_dia: i64) -> History {
+        semana_em_degraus(minutos_por_dia, |carga| (carga / 10 * 10 + 5).min(100))
+    }
+
+    fn semana_em_degraus(minutos_por_dia: i64, lida: fn(i32) -> i32) -> History {
         const MINUTOS_POR_PONTO: i64 = 6;
         let agora = tempo::agora();
         let mut h = historico(Vec::new());
@@ -1570,8 +1595,7 @@ mod testes {
             let inicio = agora - dia * 24 * HORA;
             for minuto in 0..minutos_por_dia {
                 let carga = 100 - (jogados / MINUTOS_POR_PONTO) as i32;
-                let lida = (carga / 10 * 10 + 5).min(100);
-                h.adicionar("c", lida, inicio + minuto * MINUTO, Via::SemFio);
+                h.adicionar("c", lida(carga), inicio + minuto * MINUTO, Via::SemFio);
                 jogados += 1;
             }
             let ultima = h.ultimo("c").unwrap().p;
@@ -1591,6 +1615,49 @@ mod testes {
                 "{minutos_por_dia} min por dia: gasta 10 por hora e a conta deu {taxa}"
             );
         }
+    }
+
+    fn sessao_em_degraus_de_vinte(horas: i64, gasto_por_hora: i64) -> History {
+        let agora = tempo::agora();
+        let mut h = historico(Vec::new());
+        for minuto in 0..horas * 60 {
+            let carga = 100 - (minuto * gasto_por_hora / 60) as i32;
+            let quando = agora - (horas * 60 - minuto) * MINUTO;
+            h.adicionar("c", (carga + 19) / 20 * 20, quando, Via::SemFio);
+        }
+        h
+    }
+
+    #[test]
+    fn degraus_de_vinte_so_dao_consumo_entre_duas_quedas() {
+        for (horas, gasto) in [(6, 10), (8, 10), (4, 20)] {
+            let h = sessao_em_degraus_de_vinte(horas, gasto);
+            let semana = h.consumo_da_semana("c").expect("ha duas quedas na sessao");
+            assert!((semana - gasto as f64).abs() < 0.5, "gasta {gasto} e a conta deu {semana}");
+        }
+        assert_eq!(sessao_em_degraus_de_vinte(4, 10).consumo_por_hora("c"), None);
+
+        for minutos_por_dia in [60, 70, 80, 90] {
+            let h = semana_em_degraus(minutos_por_dia, |carga| (carga + 19) / 20 * 20);
+            assert_eq!(h.consumo_por_hora("c"), None, "uma queda por dia nao mede nada");
+        }
+    }
+
+    #[test]
+    fn um_degrau_que_vai_e_volta_nao_e_troca_de_bateria() {
+        let agora = tempo::agora();
+        let serie = |cargas: &[i32]| -> Vec<Amostra> {
+            let inicio = agora - HORA;
+            let passo =
+                |(i, p): (usize, &i32)| com_via(inicio + i as i64 * 3 * MINUTO, *p, Via::SemFio);
+            cargas.iter().enumerate().map(passo).collect()
+        };
+        assert_eq!(ultima_troca(&serie(&[60, 40, 60, 60])), None);
+        assert_eq!(ultima_troca(&serie(&[60, 40, 40, 60, 40])), None);
+        assert!(ultima_troca(&serie(&[40, 20, 100, 100])).is_some(), "pilha nova");
+        assert!(ultima_troca(&serie(&[13, 12, 40, 40])).is_some(), "pilha usada");
+        assert!(ultima_troca(&serie(&[60, 60, 38, 38, 55])).is_some(), "Xbox lido de um em um");
+        assert!(ultima_troca(&serie(&[100, 40, 100])).is_some(), "subida maior que um degrau");
     }
 
     #[test]

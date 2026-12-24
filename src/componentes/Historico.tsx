@@ -60,6 +60,15 @@ function useLarguraMedida(elemento: HTMLElement | null): number {
   return largura;
 }
 
+function rotuloDaTrocaAEsquerda(troca: number, largura: number): boolean {
+  return troca > largura - 110;
+}
+
+function trocaEncostaNoAgora(troca: number, agora: number, largura: number): boolean {
+  const fimDoRotulo = rotuloDaTrocaAEsquerda(troca, largura) ? troca : troca + 92;
+  return fimDoRotulo > agora - 48;
+}
+
 export function Historico({
   serie,
   trocadaEm,
@@ -204,10 +213,15 @@ export function Historico({
             <line x1={x(trocadaEm)} x2={x(trocadaEm)} y1={M.topo} y2={y(0)} className="troca" />
             {!compacto && (
               <text
-                x={x(trocadaEm) + (x(trocadaEm) > LARGURA - 110 ? -4 : 4)}
-                y={M.topo + 11}
+                x={x(trocadaEm) + (rotuloDaTrocaAEsquerda(x(trocadaEm), LARGURA) ? -4 : 4)}
+                y={
+                  M.topo +
+                  (!dentroDeUmaSessao && trocaEncostaNoAgora(x(trocadaEm), x(agora), LARGURA)
+                    ? 25
+                    : 11)
+                }
                 className="rotulo-troca"
-                textAnchor={x(trocadaEm) > LARGURA - 110 ? "end" : "start"}
+                textAnchor={rotuloDaTrocaAEsquerda(x(trocadaEm), LARGURA) ? "end" : "start"}
               >
                 bateria nova
               </text>

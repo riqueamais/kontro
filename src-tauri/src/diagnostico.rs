@@ -2,6 +2,7 @@ use std::fmt::Write;
 
 use crate::conhecidos::Conhecidos;
 use crate::dispositivo::descoberta::{self, Controle};
+use crate::dispositivo::receptores::consulta::{self, Relato};
 use crate::dispositivo::receptores::{self, Exame, Identidade};
 use crate::dispositivo::{gatt, hid, pnp, vigia, xinput};
 use crate::historico::Sessao;
@@ -48,6 +49,7 @@ pub fn escrever(caminho: &str, ao_vivo: Option<AoVivo>) -> std::io::Result<()> {
             secao_monitor(&mut t);
         }
     }
+    secao_consultas(&mut t, &controles, &consulta::ultimas());
 
     std::fs::write(caminho, t)
 }
@@ -181,7 +183,8 @@ fn secao_hid(t: &mut String, controles: &[Controle]) {
 
 fn secao_receptores(t: &mut String, controles: &[Controle]) {
     let _ = writeln!(t, "=== Carga escutada dos relatorios do controle ===");
-    let _ = writeln!(t, "   So escuta: nada e enviado ao controle nem ao receptor.");
+    let _ = writeln!(t, "   Aqui so se escuta. Os modelos que precisam de um pedido estao em");
+    let _ = writeln!(t, "   \"Carga perguntada ao receptor\", no fim.");
 
     let mut algum = false;
     for c in controles {
@@ -207,12 +210,21 @@ fn descrever_exame(quem: Identidade, leitor: Option<&str>, exame: Option<Exame>)
         quem.pid,
         leitor.unwrap_or("nenhum")
     );
-    let Some(exame) = exame else { return linha };
+    if let Some(exame) = exame {
+        descrever_resultado(&mut linha, exame);
+    }
+    linha
+}
 
-    if let (Some(tamanho), Some(id)) = (exame.tamanho, exame.id) {
-        let _ = write!(linha, "   ultimo relatorio: id=0x{id:02x} com {tamanho} bytes");
+fn descrever_resultado(linha: &mut String, exame: Exame) {
+    if let Some(tamanho) = exame.tamanho {
+        let id = exame.id.map_or("sem id".to_string(), |id| format!("id=0x{id:02x}"));
+        let _ = write!(linha, "   ultimo relatorio: {id} com {tamanho} bytes");
     }
     let _ = match exame.resultado {
+        Ok(carga) if !carga.leitura.tem() => {
+            write!(linha, "   respondeu sem numero   {:?}", carga.energia)
+        }
         Ok(carga) => write!(
             linha,
             "   leu {}{}   {:?}",
@@ -222,6 +234,47 @@ fn descrever_exame(quem: Identidade, leitor: Option<&str>, exame: Option<Exame>)
         ),
         Err(motivo) => write!(linha, "   nao leu: {}", motivo.descrever()),
     };
+}
+
+fn secao_consultas(t: &mut String, controles: &[Controle], relatos: &[(String, Relato)]) {
+    let _ = writeln!(t, "=== Carga perguntada ao receptor ===");
+    let _ =
+        writeln!(t, "   Uma consulta por minuto, so com pedidos de leitura: nenhum troca modo,");
+    let _ = writeln!(t, "   luz ou vibracao. O endereco que vier na resposta nao entra aqui.");
+
+    for (chave, relato) in relatos {
+        let _ = writeln!(t, "   chave={}", mascarar(chave));
+        let _ = writeln!(t, "      {}", descrever_relato(relato));
+    }
+    let sem_relato = controles.iter().filter(|c| !c.por_bluetooth()).filter_map(|c| {
+        let quem = c.identidade()?;
+        let modelo = quem.modelo_que_responde()?;
+        relatos.iter().all(|(_, r)| r.quem != quem).then_some((quem, modelo.nome))
+    });
+    let mut faltou = false;
+    for (quem, modelo) in sem_relato {
+        faltou = true;
+        let _ = writeln!(
+            t,
+            "   vid={:04x} pid={:04x}   modelo={modelo}   ainda sem resposta",
+            quem.vid, quem.pid
+        );
+    }
+    if relatos.is_empty() && !faltou {
+        let _ = writeln!(t, "   (nenhum controle ligado precisa de pedido)");
+    }
+    let _ = writeln!(t);
+}
+
+fn descrever_relato(relato: &Relato) -> String {
+    let mut linha = format!(
+        "vid={:04x} pid={:04x}   modelo={}   canais={}",
+        relato.quem.vid, relato.quem.pid, relato.modelo, relato.canais
+    );
+    if let Some(pedido) = relato.conversa.pedido {
+        let _ = write!(linha, "   pedido={pedido:?}");
+    }
+    descrever_resultado(&mut linha, relato.conversa.exame);
     linha
 }
 
@@ -486,6 +539,35 @@ mod testes {
              nao leu: relatorio curto demais para trazer a carga"
         );
         assert_eq!(descrever_exame(quem, None, None), "vid=2dc8 pid=6012   leitor=nenhum");
+    }
+
+    #[test]
+    fn a_consulta_diz_o_canal_o_pedido_e_o_motivo_sem_o_endereco_do_receptor() {
+        use crate::dispositivo::receptores::Motivo;
+
+        let quem = Identidade { vid: 0x3537, pid: 0x1098 };
+        let nova = |resultado| Relato::da_nova_2_para_teste(resultado);
+        assert_eq!(
+            descrever_relato(&nova(Err(Motivo::SemCarga))),
+            "vid=3537 pid=1098   modelo=GameSir Nova 2   canais=1   pedido=00 01 01   \
+             ultimo relatorio: sem id com 65 bytes   nao leu: o controle nao preencheu a carga"
+        );
+
+        let mut t = String::new();
+        let controles = [Controle {
+            id_instancia: r"USB\VID_3537&PID_1098&MI_00\7&1".into(),
+            slot_xinput: 0,
+            ..Default::default()
+        }];
+        assert_eq!(controles[0].identidade(), Some(quem));
+        secao_consultas(&mut t, &controles, &[]);
+        assert!(t.contains("modelo=GameSir Nova 2   ainda sem resposta"), "{t}");
+        t.clear();
+        secao_consultas(&mut t, &controles, &[("xinput:0".into(), nova(Err(Motivo::SemCanal)))]);
+        assert!(!t.contains("ainda sem resposta"), "{t}");
+        t.clear();
+        secao_consultas(&mut t, &[], &[]);
+        assert!(t.contains("nenhum controle ligado precisa de pedido"), "{t}");
     }
 
     #[test]

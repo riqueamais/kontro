@@ -9,12 +9,19 @@ descrevem estado medido — quando não há medida, não há efeito.
 
 ## Situação
 
+**T141 entregue nesta branch, sem aparelho para provar.** O app passa a perguntar a carga a
+Flydigi, GameSir e 8BitDo Ultimate 2 em modo X. Três desvios: o receptor que responde "sem
+controle" aparece como desligado, e não só sem carga, porque é o que ele diz; em quem
+informa de 20 em 20, a média da semana saía até 70% maior com sessões curtas, e a conta passou a
+exigir duas quedas nesses controles; e o diagnóstico mostra a última consulta feita pelo app em
+vez de fazer outra, para não haver duas ao mesmo tempo.
+
 **Revisão completa (Parte 3, T130 a T140) entregue nesta branch, sem aparelho para provar
 tudo.** O app foi aberto de verdade com uma cópia de dados reais: as quatro janelas sobem, as
 opções novas gravam e a saída guarda o histórico. O que só um controle responde está em
 "O que falta provar", no fim da Parte 3. Desvios que ficaram: na T133 a leitura do Bluetooth
 continua na thread do ciclo, com um vínculo por vez, porque separar exige medir com dois
-controles; na T135 a leitura é só escuta, então Flydigi, GameSir e Shield ficam de fora; na
+controles; na T135 a leitura é só escuta, e Flydigi e GameSir vieram depois, na T141; na
 T138 a fileira de seções das Configurações só ganha fundo quando o conteúdo rola por baixo,
 porque com o Mica o fundo fixo aparecia como faixa escura; na T140 o `auditar` nasce vermelho
 pelos avisos da `zip`, que vem do atualizador e só tem correção numa versão incompatível.
@@ -1929,11 +1936,28 @@ trás e o manifesto é conferido depois de subir.
 
 **Pronto quando:** `npm audit` zera e o `auditar` só lista o que não tem correção compatível.
 
+## T141. Perguntar a carga a quem só responde a um pedido
+
+**Onde:** `dispositivo/receptores/consulta/`, `monitor.rs`, `diagnostico.rs`, `historico.rs`.
+
+Lista fechada de pedidos de leitura, numa thread própria, uma consulta por minuto, com recuo até
+5 minutos. O canal é achado pelo mesmo aparelho físico do controle; na dúvida, ninguém é
+perguntado. Resposta de controle esquecido, trocado ou de antes de suspender é descartada.
+Quem é perguntado não aceita a carga do XInput nem do Windows, nem antes da primeira resposta nem
+depois que ela vence. Só um id de receptor pode dizer "sem fio" ou "desligado".
+
+**Pronto quando:** um GameSir Nova 2 no receptor mostra a mesma carga que o GameSir Connect, e
+dois receptores iguais não trocam de carga.
+
 ## O que falta provar
 
 - Leitura por receptor em qualquer aparelho, e DualSense e DualShock 4 por Bluetooth.
+- A consulta da T141 com o programa do fabricante aberto, e durante um jogo.
 - Suspender com o controle ligado, e dois controles ao mesmo tempo.
-- Clique na notificação, atualização assinada e a primeira execução da release nova no GitHub.
+- Clique na notificação.
+
+A beta 82 respondeu duas delas: a atualização assinada levou a 81 para a 82 num PC de verdade, e
+a release nova rodou no GitHub.
 
 ---
 
@@ -1961,6 +1985,7 @@ trás e o manifesto é conferido depois de subir.
     T115 -> T121                      diário
     T122 -> T129                      primeira abertura
     T130 -> T140                      revisão completa
+    T141                              depende da T135
 
 T1 e T6 são independentes: dá para tocar o visual e a detecção em paralelo. Tudo de T11 para
 frente precisa de duas semanas de dados gravados com jogo para ser visto de verdade — vale
