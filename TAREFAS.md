@@ -483,6 +483,12 @@ como faixa escura. **Lição:** fundo opaco em janela com Mica se confere no app
 
 ---
 
+### 51. A beta 82 saiu certa e o run ficou vermelho
+
+**Causa:** a conferência final esperava 100 s pelo manifesto novo, e o GitHub ainda servia a
+cópia antiga com HTTP 200. Medido na reexecução: 21 s depois do envio o endereço público ainda
+levava ao arquivo anterior. **Correção:** a espera vai a dez minutos e o log diz qual versão veio.
+
 ## Em aberto
 
 ### 23. Limiar e aviso por controle
