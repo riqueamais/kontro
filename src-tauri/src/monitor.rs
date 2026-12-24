@@ -6,7 +6,8 @@ use crate::conhecidos::Conhecidos;
 use crate::dispositivo::descoberta::{self, Controle};
 use crate::dispositivo::gatt::{self, AvisoGatt, VinculoGatt};
 use crate::dispositivo::vigia::{self, Vigia};
-use crate::dispositivo::{gaming, hid, pnp, xinput};
+use crate::dispositivo::xinput::{self, Alimentacao};
+use crate::dispositivo::{gaming, hid, pnp};
 use crate::historico::History;
 use crate::jogo;
 use crate::modelo::{Bruto, EstadoDoControle, Leitura, Precisao, Via};
@@ -15,7 +16,7 @@ use crate::tempo;
 
 const INTERVALO_SEM_BLUETOOTH_MS: i64 = 20_000;
 
-const ESPERA_DE_CONFIRMACAO_MS: i64 = 12_000;
+pub(crate) const ESPERA_DE_CONFIRMACAO_MS: i64 = 12_000;
 
 const INTERVALO_DE_DESCOBERTA_MS: i64 = 15_000;
 
@@ -26,27 +27,27 @@ const VALIDADE_DOS_PAREADOS_MS: i64 = 60_000;
 const INTERVALO_DE_GRAVACAO_MS: i64 = 30_000;
 const ESPERA_ENTRE_VINCULOS_MS: i64 = 5_000;
 
+const SILENCIO_SEM_NOTIFICACAO_MS: i64 = 5 * 60_000;
+
+const SILENCIO_COM_NOTIFICACAO_MS: i64 = 30 * 60_000;
+
+const FOLGA_DA_LIGACAO_MS: i64 = 60_000;
+
+const PARADA_QUE_E_SUSPENSAO_MS: i64 = 60_000;
+
+const RECUO_QUE_E_ACERTO_DE_RELOGIO_MS: i64 = 5_000;
+
 #[derive(Debug, Clone)]
 pub struct Panorama {
     pub principal: EstadoDoControle,
     pub todos: Vec<EstadoDoControle>,
 }
 
-#[derive(Debug, Clone)]
-struct Presenca {
-    chave: String,
-    container: String,
-    endereco: u64,
-}
-
-impl Presenca {
-    fn de(controle: &Controle) -> Self {
-        Presenca {
-            chave: controle.chave(),
-            container: controle.container.clone(),
-            endereco: controle.endereco,
-        }
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Salto {
+    Nenhum,
+    Frente { parou_em: i64 },
+    Tras,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -75,15 +76,22 @@ pub struct Monitor {
     avisos_do_vigia: Receiver<()>,
 
     ultima_descoberta: i64,
-    presentes: Vec<Presenca>,
+    mexeram: bool,
+    presentes: Vec<Controle>,
     pareados: Vec<(u64, String)>,
     pareados_em: i64,
 
     em_observacao: Option<(String, i32, i64, Via)>,
     conectado_desde: Option<i64>,
-    tentativa_de_vinculo: i64,
+    ultima_noticia: i64,
+    tentativas_de_vinculo: HashMap<u64, i64>,
 
+    ultimo_ciclo: Option<i64>,
+    retomou: bool,
     ultima_gravacao: i64,
+
+    fixado: String,
+    trocas_de_chave: Vec<(String, String)>,
 
     ultimos: Vec<EstadoDoControle>,
 
@@ -126,13 +134,19 @@ impl Monitor {
             _vigia: vigia::observar(aviso),
             avisos_do_vigia,
             ultima_descoberta: 0,
+            mexeram: false,
             presentes: Vec::new(),
             pareados: Vec::new(),
             pareados_em: 0,
             em_observacao: None,
             conectado_desde: None,
-            tentativa_de_vinculo: 0,
+            ultima_noticia: 0,
+            tentativas_de_vinculo: HashMap::new(),
+            ultimo_ciclo: None,
+            retomou: false,
             ultima_gravacao: agora,
+            fixado: String::new(),
+            trocas_de_chave: Vec::new(),
             ultimos: Vec::new(),
             nomes: HashMap::new(),
             tela: Tela::Livre,
@@ -157,48 +171,48 @@ impl Monitor {
         let agora = tempo::agora();
         self.tela = Tela::atual();
 
+        self.acertar_o_relogio(agora);
         self.talvez_descobrir(agora);
 
         while let Ok(aviso) = self.recebimento.try_recv() {
             let AvisoGatt::Carga { endereco, percentual } = aviso;
             let chave = format!("{endereco:012x}");
+            self.ultima_noticia = agora;
             self.gravar(&chave, percentual, agora, false, Via::Bluetooth);
         }
 
         let controles: Vec<Controle> =
             self.conhecidos.itens().iter().map(|c| c.como_controle()).collect();
 
-        let algum_sem_bluetooth = self.presentes.iter().any(|p| p.endereco == 0);
-        let algum_no_cabo = algum_sem_bluetooth && no_cabo();
+        let modos: Vec<Via> = controles.iter().map(|c| self.modo_do(c)).collect();
 
-        let mut estados = Vec::with_capacity(controles.len().max(1));
-        let mut vinculado = false;
-
-        for controle in &controles {
-            let presenca = presenca_de(&self.presentes, controle).cloned();
-            let endereco = controle.endereco;
-            let modo = modo_de(presenca.as_ref(), algum_no_cabo, || {
-                endereco != 0 && gatt::conectado(endereco)
-            });
-            self.marcar_via(&controle.chave(), modo, agora);
-
-            if modo == Via::Bluetooth && !vinculado {
-                vinculado = true;
-                self.garantir_vinculo(controle, agora);
-                self.confirmar_em_observacao(agora);
+        if !self.retomou {
+            self.retomou = true;
+            for (controle, modo) in controles.iter().zip(&modos) {
+                self.historico.retomar(&controle.chave(), agora, *modo);
             }
-
-            let dele = self.vinculo.as_ref().map(|v| v.endereco()) == Some(endereco);
-            if modo != Via::Desligado && !dele {
-                self.ler_sem_bluetooth(controle, modo, agora);
-            }
-
-            estados.push(self.montar_um(controle, modo, agora));
+        }
+        for (controle, modo) in controles.iter().zip(&modos) {
+            self.marcar_via(&controle.chave(), *modo, agora);
         }
 
-        if !vinculado {
-            self.soltar_vinculo();
-            self.em_observacao = None;
+        let no_radio: Vec<&Controle> = controles
+            .iter()
+            .zip(&modos)
+            .filter(|(c, modo)| **modo == Via::Bluetooth && c.endereco != 0)
+            .map(|(c, _)| c)
+            .collect();
+        self.cuidar_do_vinculo(&no_radio, agora);
+
+        let mut estados = Vec::with_capacity(controles.len().max(1));
+        for (controle, modo) in controles.iter().zip(modos) {
+            if modo != Via::Desligado {
+                if !self.tem_o_vinculo(controle) {
+                    self.ler_sem_bluetooth(controle, modo, agora);
+                }
+                self.historico.anotar_visto(&controle.chave(), agora);
+            }
+            estados.push(self.montar_um(controle, modo, agora));
         }
 
         if self.tela_cheia() && estados.iter().any(|e| e.via != Via::Desligado) {
@@ -214,28 +228,125 @@ impl Monitor {
 
         self.talvez_salvar(agora);
 
-        let principal =
-            escolher_principal(&estados).cloned().unwrap_or_else(|| self.montar_vazio());
+        let principal = escolher_principal(&estados, &self.fixado)
+            .cloned()
+            .unwrap_or_else(|| self.montar_vazio());
         let panorama = Panorama { principal, todos: estados };
 
         let mudou = self.ultimos.len() != panorama.todos.len()
             || panorama.todos.iter().zip(&self.ultimos).any(|(a, b)| !a.igual_a(b));
 
         self.ultimos = panorama.todos.clone();
+        self.ultimo_ciclo = Some(tempo::agora());
         mudou.then_some(panorama)
     }
 
+    pub fn fixar(&mut self, chave: &str) {
+        if self.fixado != chave {
+            self.fixado = chave.to_string();
+            self.ultimos.clear();
+        }
+    }
+
+    pub fn tomar_trocas_de_chave(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.trocas_de_chave)
+    }
+
+    fn acertar_o_relogio(&mut self, agora: i64) {
+        match salto(self.ultimo_ciclo, agora) {
+            Salto::Nenhum => return,
+            Salto::Frente { parou_em } => {
+                while self.recebimento.try_recv().is_ok() {}
+                for (chave, registro) in &mut self.leituras {
+                    if registro.via == Via::Desligado {
+                        continue;
+                    }
+                    self.historico.encerrar(chave, parou_em);
+                    registro.via = Via::Desligado;
+                    registro.via_desde = parou_em;
+                }
+                self.soltar_vinculo();
+            }
+            Salto::Tras => {
+                for registro in self.leituras.values_mut() {
+                    registro.em = registro.em.map(|em| em.min(agora));
+                    registro.via_desde = registro.via_desde.min(agora);
+                }
+                self.conectado_desde = self.conectado_desde.map(|desde| desde.min(agora));
+                self.ultima_noticia = self.ultima_noticia.min(agora);
+                if let Some((_, _, quando, _)) = &mut self.em_observacao {
+                    *quando = agora.min(*quando);
+                }
+            }
+        }
+
+        self.ultima_descoberta = 0;
+        self.pareados_em = 0;
+        self.ultima_gravacao = 0;
+        self.tentativas_de_vinculo.clear();
+        for registro in self.leituras.values_mut() {
+            registro.tentativa = None;
+        }
+    }
+
+    fn modo_do(&self, controle: &Controle) -> Via {
+        let presenca = presenca_de(&self.presentes, controle);
+        let endereco = controle.endereco;
+        modo_de(
+            presenca,
+            || endereco != 0 && gatt::conectado(endereco),
+            |presente| {
+                let alimentacao = match u32::try_from(presente.slot_xinput) {
+                    Ok(slot) => xinput::alimentacao_do_slot(slot),
+                    Err(_) => xinput::alimentacao(),
+                };
+                via_sem_bluetooth(alimentacao, self.sem_bluetooth() == 1, presente.por_usb())
+            },
+        )
+    }
+
+    fn sem_bluetooth(&self) -> usize {
+        self.presentes.iter().filter(|p| !p.por_bluetooth()).count()
+    }
+
+    fn tem_o_vinculo(&self, controle: &Controle) -> bool {
+        controle.endereco != 0
+            && self.vinculo.as_ref().is_some_and(|v| v.endereco() == controle.endereco)
+    }
+
+    fn cuidar_do_vinculo(&mut self, no_radio: &[&Controle], agora: i64) {
+        if !no_radio.iter().any(|c| self.tem_o_vinculo(c)) {
+            self.soltar_vinculo();
+            for controle in no_radio {
+                if self.abrir_vinculo(controle, agora) {
+                    break;
+                }
+            }
+        }
+
+        let calado = self
+            .vinculo
+            .as_ref()
+            .is_some_and(|v| silencio_pede_releitura(v.notifica(), agora - self.ultima_noticia));
+        if calado {
+            self.reler_vinculo(agora);
+        }
+        self.confirmar_em_observacao(agora);
+    }
+
     fn talvez_descobrir(&mut self, agora: i64) {
-        let mexeram = self.avisos_do_vigia.try_iter().count() > 0;
+        self.mexeram |= self.avisos_do_vigia.try_iter().count() > 0;
         let desde = agora - self.ultima_descoberta;
 
-        if desde > INTERVALO_DE_DESCOBERTA_MS || (mexeram && desde > DESCANSO_DA_DESCOBERTA_MS) {
+        if desde > INTERVALO_DE_DESCOBERTA_MS || (self.mexeram && desde > DESCANSO_DA_DESCOBERTA_MS)
+        {
             self.descobrir(agora);
         }
     }
 
     fn descobrir(&mut self, agora: i64) {
         self.ultima_descoberta = agora;
+        self.mexeram = false;
 
         let renovou = agora - self.pareados_em > VALIDADE_DOS_PAREADOS_MS;
         if renovou {
@@ -249,10 +360,20 @@ impl Monitor {
             achados = descoberta::descobrir_com(&self.pareados);
         }
 
-        self.presentes = achados.iter().map(Presenca::de).collect();
         if !achados.is_empty() {
-            self.conhecidos.fundir(&achados);
+            let trocas = self.conhecidos.fundir(&achados);
+            self.seguir_trocas(trocas);
         }
+        self.presentes = achados;
+    }
+
+    fn seguir_trocas(&mut self, trocas: Vec<(String, String)>) {
+        if trocas.is_empty() {
+            return;
+        }
+        self.historico.trocar_chaves(&trocas);
+        trocar_chaves_das_leituras(&mut self.leituras, &trocas);
+        self.trocas_de_chave.extend(trocas);
     }
 
     fn renovar_pareados(&mut self, agora: i64) {
@@ -264,30 +385,45 @@ impl Monitor {
         self.pareados.iter().any(|(e, _)| *e == endereco)
     }
 
-    fn garantir_vinculo(&mut self, controle: &Controle, agora: i64) {
-        if self.vinculo.as_ref().map(|v| v.endereco()) == Some(controle.endereco) {
-            return;
+    fn abrir_vinculo(&mut self, controle: &Controle, agora: i64) -> bool {
+        let tentou_ha_pouco = self
+            .tentativas_de_vinculo
+            .get(&controle.endereco)
+            .is_some_and(|quando| agora - quando < ESPERA_ENTRE_VINCULOS_MS);
+        if tentou_ha_pouco {
+            return false;
         }
-        if agora - self.tentativa_de_vinculo < ESPERA_ENTRE_VINCULOS_MS {
-            return;
-        }
-        self.tentativa_de_vinculo = agora;
-        self.soltar_vinculo();
+        self.tentativas_de_vinculo.insert(controle.endereco, agora);
 
         let Ok((vinculo, inicial)) = gatt::abrir(controle.endereco, self.envio.clone()) else {
-            return;
+            return false;
         };
         self.vinculo = Some(vinculo);
         self.conectado_desde = Some(agora);
+        self.ultima_noticia = agora;
 
         if let Some(pct) = inicial {
             self.gravar(&controle.chave(), pct, agora, true, Via::Bluetooth);
+        }
+        true
+    }
+
+    fn reler_vinculo(&mut self, agora: i64) {
+        let Some(vinculo) = &self.vinculo else { return };
+        let chave = format!("{:012x}", vinculo.endereco());
+        match gatt::reler(vinculo) {
+            Some(pct) => {
+                self.ultima_noticia = agora;
+                self.gravar(&chave, pct, agora, false, Via::Bluetooth);
+            }
+            None => self.soltar_vinculo(),
         }
     }
 
     fn soltar_vinculo(&mut self) {
         self.vinculo = None;
         self.conectado_desde = None;
+        self.em_observacao = None;
     }
 
     fn gravar(&mut self, chave: &str, percentual: i32, agora: i64, provisorio: bool, via: Via) {
@@ -343,7 +479,8 @@ impl Monitor {
 
         let anterior = self.leituras.get(&chave).cloned().unwrap_or_default();
 
-        let piso = anterior.em.map(|c| c.max(anterior.via_desde)).unwrap_or(anterior.via_desde);
+        let desta_ligacao = anterior.via_desde - FOLGA_DA_LIGACAO_MS;
+        let piso = anterior.em.map_or(desta_ligacao, |em| em.max(desta_ligacao));
 
         let mut momento = None;
         let mut incerto = false;
@@ -365,8 +502,8 @@ impl Monitor {
                 leitura = Leitura::degrau(n);
             }
         }
-        if !leitura.tem() {
-            if let Some(n) = xinput::carga_de_qualquer_slot() {
+        if !leitura.tem() && pode_ser_o_unico_slot(&self.presentes, controle, modo) {
+            if let Some(n) = xinput::carga_do_unico_slot() {
                 leitura = Leitura::degrau(n);
             }
         }
@@ -418,12 +555,12 @@ impl Monitor {
         if registro.via == modo {
             return;
         }
-        let saiu_do_ar = modo == Via::Desligado && registro.via != Via::Desligado;
+        let terminou = encerra_a_sessao(registro.via, modo);
         let ultimo = registro.percentual.filter(|_| registro.precisao == Precisao::Exata);
         registro.via = modo;
         registro.via_desde = agora;
 
-        if let (true, Some(percentual)) = (saiu_do_ar, ultimo) {
+        if let (true, Some(percentual)) = (terminou, ultimo) {
             self.historico.marcar_desligado(chave, percentual, agora);
         }
     }
@@ -452,18 +589,13 @@ impl Monitor {
         let chave = controle.chave();
         let registro = self.leituras.get(&chave).cloned().unwrap_or_default();
 
-        let do_vinculo = modo != Via::Bluetooth
-            || matches!(
-                (self.conectado_desde, registro.em),
-                (Some(inicio), Some(em)) if em >= inicio
-            );
-
-        let ao_vivo = registro.em.is_some()
-            && !registro.provisorio
-            && !registro.incerto
-            && do_vinculo
-            && (modo == Via::Bluetooth
-                || agora - registro.em.unwrap_or(0) < INTERVALO_SEM_BLUETOOTH_MS * 2);
+        let desta_ligacao = if self.tem_o_vinculo(controle) {
+            self.conectado_desde.unwrap_or(agora)
+        } else {
+            registro.via_desde - FOLGA_DA_LIGACAO_MS
+        };
+        let no_radio = modo == Via::Bluetooth && controle.endereco != 0;
+        let ao_vivo = ao_vivo(&registro, no_radio.then_some(desta_ligacao), agora);
 
         EstadoDoControle::montar(Bruto {
             via: modo,
@@ -471,7 +603,7 @@ impl Monitor {
             precisao: registro.precisao,
             nivel: registro.nivel,
             lido_em: registro.em,
-            carregando: modo == Via::Cabo && gaming::carregando(),
+            carregando: modo == Via::Cabo && self.sem_bluetooth() <= 1 && gaming::carregando(),
             leitura_antiga: !ao_vivo,
             nome: controle.nome.clone(),
             endereco: controle.endereco_bonito(),
@@ -520,12 +652,8 @@ impl Monitor {
             registro.tentativa = None;
         }
 
-        if let Some(vinculo) = &self.vinculo {
-            let endereco = vinculo.endereco();
-            if let Some(pct) = gatt::reler(vinculo) {
-                self.gravar(&format!("{endereco:012x}"), pct, agora, false, Via::Bluetooth);
-            }
-        }
+        self.reler_vinculo(agora);
+        self.tentativas_de_vinculo.clear();
 
         self.ultimos.clear();
     }
@@ -542,7 +670,7 @@ impl Monitor {
         }
         self.historico.esquecer(chave);
         self.leituras.remove(chave);
-        self.presentes.retain(|p| p.chave != chave);
+        self.presentes.retain(|p| p.chave() != chave);
 
         if self.vinculo.as_ref().map(|v| format!("{:012x}", v.endereco()))
             == Some(chave.to_string())
@@ -562,29 +690,88 @@ impl Monitor {
     }
 }
 
+fn salto(ultimo_ciclo: Option<i64>, agora: i64) -> Salto {
+    let Some(ultimo) = ultimo_ciclo else { return Salto::Nenhum };
+    if agora - ultimo > PARADA_QUE_E_SUSPENSAO_MS {
+        Salto::Frente { parou_em: ultimo }
+    } else if ultimo - agora > RECUO_QUE_E_ACERTO_DE_RELOGIO_MS {
+        Salto::Tras
+    } else {
+        Salto::Nenhum
+    }
+}
+
 fn modo_de(
-    presenca: Option<&Presenca>,
-    algum_no_cabo: bool,
+    presenca: Option<&Controle>,
     responde_no_gatt: impl FnOnce() -> bool,
+    fora_do_radio: impl FnOnce(&Controle) -> Via,
 ) -> Via {
     let Some(presenca) = presenca else { return Via::Desligado };
-    if presenca.endereco != 0 || responde_no_gatt() {
+    if presenca.por_bluetooth() || responde_no_gatt() {
         return Via::Bluetooth;
     }
-    if algum_no_cabo {
+    fora_do_radio(presenca)
+}
+
+fn via_sem_bluetooth(alimentacao: Alimentacao, sozinho: bool, por_usb: bool) -> Via {
+    let no_cabo = match (alimentacao.algum_no_cabo, alimentacao.algum_na_bateria) {
+        (true, true) => sozinho,
+        (true, false) => true,
+        (false, true) => false,
+        (false, false) => por_usb,
+    };
+    if no_cabo {
         Via::Cabo
     } else {
         Via::SemFio
     }
 }
 
-fn presenca_de<'a>(presentes: &'a [Presenca], controle: &Controle) -> Option<&'a Presenca> {
-    let chave = controle.chave();
-    presentes.iter().find(|p| {
-        p.chave == chave
-            || (!controle.container.is_empty()
-                && p.container.eq_ignore_ascii_case(&controle.container))
-    })
+fn pode_ser_o_unico_slot(presentes: &[Controle], controle: &Controle, modo: Via) -> bool {
+    let mut com_slot = presentes.iter().filter(|p| !p.so_bluetooth_classico());
+    modo != Via::Cabo
+        && com_slot.next().is_some_and(|p| p.mesmo_aparelho(controle))
+        && com_slot.next().is_none()
+}
+
+fn encerra_a_sessao(antes: Via, depois: Via) -> bool {
+    match depois {
+        Via::Desligado => antes != Via::Desligado,
+        Via::Cabo => matches!(antes, Via::Bluetooth | Via::SemFio),
+        _ => false,
+    }
+}
+
+fn silencio_pede_releitura(notifica: bool, silencio: i64) -> bool {
+    silencio >= if notifica { SILENCIO_COM_NOTIFICACAO_MS } else { SILENCIO_SEM_NOTIFICACAO_MS }
+}
+
+fn ao_vivo(registro: &Registro, ligado_no_radio_desde: Option<i64>, agora: i64) -> bool {
+    let Some(em) = registro.em else { return false };
+    if registro.provisorio || registro.incerto {
+        return false;
+    }
+    match ligado_no_radio_desde {
+        Some(desde) => em >= desde,
+        None => agora - em < INTERVALO_SEM_BLUETOOTH_MS * 2,
+    }
+}
+
+fn trocar_chaves_das_leituras(
+    leituras: &mut HashMap<String, Registro>,
+    trocas: &[(String, String)],
+) {
+    let tiradas: Vec<_> =
+        trocas.iter().map(|(de, para)| (para.clone(), leituras.remove(de))).collect();
+    for (para, registro) in tiradas {
+        if let Some(registro) = registro {
+            leituras.insert(para, registro);
+        }
+    }
+}
+
+fn presenca_de<'a>(presentes: &'a [Controle], controle: &Controle) -> Option<&'a Controle> {
+    presentes.iter().find(|p| p.mesmo_aparelho(controle))
 }
 
 fn aceitar_guardada(carga: &pnp::CargaGuardada, atual: &Registro) -> Option<i32> {
@@ -595,28 +782,37 @@ fn aceitar_guardada(carga: &pnp::CargaGuardada, atual: &Registro) -> Option<i32>
     (!temos || atual.incerto).then_some(carga.percentual)
 }
 
-fn escolher_principal(estados: &[EstadoDoControle]) -> Option<&EstadoDoControle> {
+fn escolher_principal<'a>(
+    estados: &'a [EstadoDoControle],
+    fixado: &str,
+) -> Option<&'a EstadoDoControle> {
     let ligados: Vec<&EstadoDoControle> =
         estados.iter().filter(|e| e.via != Via::Desligado).collect();
 
+    if let Some(escolhido) = ligados.iter().find(|e| e.chave == fixado) {
+        return Some(*escolhido);
+    }
+
     let candidatos = if ligados.is_empty() { estados.iter().collect() } else { ligados };
 
-    candidatos.into_iter().min_by_key(|e| (e.preenchimento.is_none(), e.preenchimento.unwrap_or(0)))
-}
-
-fn no_cabo() -> bool {
-    if xinput::alguem_no_cabo() {
-        return true;
-    }
-    !xinput::alguem_na_bateria()
+    candidatos.into_iter().min_by_key(|e| {
+        let sem_carga = e.preenchimento.is_none();
+        (sem_carga || e.leitura_antiga, sem_carga, e.preenchimento.unwrap_or(0))
+    })
 }
 
 #[cfg(test)]
 mod testes {
     use super::*;
 
-    fn presente(chave: &str, container: &str, endereco: u64) -> Presenca {
-        Presenca { chave: chave.into(), container: container.into(), endereco }
+    fn presente(id_hid: &str, container: &str, endereco: u64) -> Controle {
+        Controle {
+            endereco,
+            id_hid: id_hid.into(),
+            container: container.into(),
+            slot_xinput: -1,
+            ..Default::default()
+        }
     }
 
     fn salvo(endereco: u64, container: &str) -> Controle {
@@ -644,52 +840,161 @@ mod testes {
         })
     }
 
+    const NO_FIO: &str = "HID#VID_054C&PID_0CE6&MI_03#8";
+    const NO_AR_SEM_ENDERECO: &str =
+        "HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&0002054c_PID&0ce6#8&1&0&0000#{4d1e55b2}";
+
+    const SO_CABO: Alimentacao = Alimentacao { algum_no_cabo: true, algum_na_bateria: false };
+    const SO_BATERIA: Alimentacao = Alimentacao { algum_no_cabo: false, algum_na_bateria: true };
+    const OS_DOIS: Alimentacao = Alimentacao { algum_no_cabo: true, algum_na_bateria: true };
+    const NAO_SABE: Alimentacao = Alimentacao { algum_no_cabo: false, algum_na_bateria: false };
+
     #[test]
     fn desligar_o_controle_nao_e_ligar_no_cabo() {
-        assert_eq!(modo_de(None, true, || false), Via::Desligado);
+        assert_eq!(modo_de(None, || false, |_| Via::Cabo), Via::Desligado);
     }
 
     #[test]
     fn quem_chegou_por_bluetooth_nunca_esta_no_cabo() {
-        let p = presente("408e2c82242f", "c1", 0x408e2c82242f);
-        assert_eq!(modo_de(Some(&p), true, || false), Via::Bluetooth);
+        let p = presente("", "c1", 0x408e2c82242f);
+        assert_eq!(modo_de(Some(&p), || false, |_| Via::Cabo), Via::Bluetooth);
     }
 
     #[test]
     fn a_interface_de_bluetooth_dispensa_perguntar_ao_radio() {
-        let p = presente("408e2c82242f", "c1", 0x408e2c82242f);
-        let modo = modo_de(Some(&p), true, || panic!("perguntou ao radio sem precisar"));
+        let p = presente("", "c1", 0x408e2c82242f);
+        let modo = modo_de(Some(&p), || panic!("perguntou ao radio sem precisar"), |_| Via::Cabo);
         assert_eq!(modo, Via::Bluetooth);
     }
 
     #[test]
+    fn dualsense_sem_fio_nao_esta_no_cabo() {
+        let p = presente(NO_AR_SEM_ENDERECO, "c1", 0);
+        assert_eq!(modo_de(Some(&p), || false, |_| Via::Cabo), Via::Bluetooth);
+    }
+
+    #[test]
     fn controle_desligado_dispensa_perguntar_ao_radio() {
-        let modo = modo_de(None, true, || panic!("perguntou ao radio por um controle que saiu"));
-        assert_eq!(modo, Via::Desligado);
+        let radio = || panic!("perguntou ao radio por um controle que saiu");
+        assert_eq!(modo_de(None, radio, |_| Via::Cabo), Via::Desligado);
     }
 
     #[test]
     fn sem_endereco_na_interface_o_radio_ainda_responde() {
-        let p = presente("hid:x", "c1", 0);
-        assert_eq!(modo_de(Some(&p), true, || true), Via::Bluetooth);
+        let p = presente(NO_FIO, "c1", 0);
+        assert_eq!(modo_de(Some(&p), || true, |_| Via::Cabo), Via::Bluetooth);
     }
 
     #[test]
     fn sem_endereco_e_sem_radio_a_palavra_e_do_xinput() {
-        let p = presente("hid:x", "c1", 0);
-        assert_eq!(modo_de(Some(&p), true, || false), Via::Cabo);
-        assert_eq!(modo_de(Some(&p), false, || false), Via::SemFio);
+        for por_usb in [true, false] {
+            assert_eq!(via_sem_bluetooth(SO_CABO, true, por_usb), Via::Cabo);
+            assert_eq!(via_sem_bluetooth(SO_BATERIA, true, por_usb), Via::SemFio);
+        }
+    }
+
+    #[test]
+    fn sem_resposta_do_xinput_so_o_usb_prova_o_cabo() {
+        assert_eq!(via_sem_bluetooth(NAO_SABE, true, true), Via::Cabo);
+        assert_eq!(via_sem_bluetooth(NAO_SABE, true, false), Via::SemFio);
+    }
+
+    #[test]
+    fn com_dois_controles_e_resposta_mista_ninguem_e_posto_no_cabo() {
+        assert_eq!(via_sem_bluetooth(OS_DOIS, false, true), Via::SemFio);
+        assert_eq!(via_sem_bluetooth(OS_DOIS, true, true), Via::Cabo);
+    }
+
+    #[test]
+    fn a_carga_do_slot_so_vale_quando_nao_ha_de_quem_mais_ela_ser() {
+        let um = presente(NO_FIO, "c1", 0);
+        let outro = presente(NO_FIO, "c2", 0);
+        let dualsense = presente(NO_AR_SEM_ENDERECO, "c3", 0);
+        let xbox = presente("", "c4", 0x408e2c82242f);
+
+        let pode = |presentes: &[&Controle], quem: &Controle, modo| {
+            let presentes: Vec<Controle> = presentes.iter().map(|c| (*c).clone()).collect();
+            pode_ser_o_unico_slot(&presentes, quem, modo)
+        };
+        assert!(pode(&[&um], &um, Via::SemFio));
+        assert!(pode(&[&um, &dualsense], &um, Via::SemFio), "o XInput nao ve o DualSense");
+        assert!(!pode(&[&um, &dualsense], &dualsense, Via::Bluetooth));
+        assert!(!pode(&[&um, &outro], &um, Via::SemFio), "a carga pode ser do outro");
+        assert!(!pode(&[&um, &xbox], &um, Via::SemFio), "o slot pode ser do Xbox");
+        assert!(!pode(&[&um], &um, Via::Cabo));
+    }
+
+    #[test]
+    fn um_salto_a_frente_conta_de_onde_o_app_parou() {
+        const HORA: i64 = 3_600_000;
+        assert_eq!(salto(None, HORA), Salto::Nenhum);
+        assert_eq!(salto(Some(HORA), HORA + 2_000), Salto::Nenhum);
+        assert_eq!(salto(Some(HORA), HORA + 60_000), Salto::Nenhum);
+        assert_eq!(salto(Some(HORA), 6 * HORA), Salto::Frente { parou_em: HORA });
+    }
+
+    #[test]
+    fn relogio_que_volta_vence_os_prazos() {
+        const HORA: i64 = 3_600_000;
+        assert_eq!(salto(Some(9 * HORA), 6 * HORA), Salto::Tras);
+        assert_eq!(salto(Some(HORA), HORA - 500), Salto::Nenhum, "ajuste fino nao e salto");
+    }
+
+    #[test]
+    fn ir_para_o_cabo_ou_desligar_encerra_a_sessao() {
+        assert!(encerra_a_sessao(Via::Bluetooth, Via::Desligado));
+        assert!(encerra_a_sessao(Via::Cabo, Via::Desligado));
+        assert!(encerra_a_sessao(Via::Bluetooth, Via::Cabo));
+        assert!(encerra_a_sessao(Via::SemFio, Via::Cabo));
+        assert!(!encerra_a_sessao(Via::Desligado, Via::Cabo));
+        assert!(!encerra_a_sessao(Via::Desligado, Via::Bluetooth));
+        assert!(!encerra_a_sessao(Via::Cabo, Via::Bluetooth));
+    }
+
+    #[test]
+    fn vinculo_sem_notificacao_e_relido_antes() {
+        const MINUTO: i64 = 60_000;
+        assert!(!silencio_pede_releitura(false, 4 * MINUTO));
+        assert!(silencio_pede_releitura(false, 5 * MINUTO));
+        assert!(!silencio_pede_releitura(true, 29 * MINUTO));
+        assert!(silencio_pede_releitura(true, 30 * MINUTO));
+    }
+
+    #[test]
+    fn a_leitura_so_e_ao_vivo_se_for_desta_ligacao() {
+        let agora = 10_000_000;
+        let lida_em = |em| Registro { em: Some(em), ..com_hora(50) };
+        assert!(ao_vivo(&lida_em(agora - 900_000), Some(agora - 1_000_000), agora));
+        assert!(!ao_vivo(&lida_em(agora - 900_000), Some(agora - 800_000), agora));
+        assert!(ao_vivo(&lida_em(agora - 30_000), None, agora));
+        assert!(!ao_vivo(&lida_em(agora - 60_000), None, agora));
+        assert!(!ao_vivo(&Registro { provisorio: true, ..lida_em(agora) }, None, agora));
+        assert!(!ao_vivo(&Registro::default(), None, agora));
+    }
+
+    #[test]
+    fn as_leituras_seguem_a_troca_de_chave() {
+        let mut leituras = HashMap::from([
+            ("xinput:0".to_string(), com_hora(80)),
+            ("xinput:1".to_string(), com_hora(30)),
+        ]);
+        trocar_chaves_das_leituras(
+            &mut leituras,
+            &[("xinput:0".into(), "xinput:1".into()), ("xinput:1".into(), "xinput:0".into())],
+        );
+        assert_eq!(leituras["xinput:0"].percentual, Some(30));
+        assert_eq!(leituras["xinput:1"].percentual, Some(80));
     }
 
     #[test]
     fn o_controle_plugado_continua_sendo_o_mesmo() {
-        let presentes = vec![presente("hid:abc", "c1", 0)];
+        let presentes = vec![presente(NO_FIO, "c1", 0)];
         assert!(presenca_de(&presentes, &salvo(0x408e2c82242f, "c1")).is_some());
     }
 
     #[test]
     fn container_diferente_nao_empresta_presenca() {
-        let presentes = vec![presente("hid:abc", "c1", 0)];
+        let presentes = vec![presente(NO_FIO, "c1", 0)];
         assert!(presenca_de(&presentes, &salvo(0x408e2c82242f, "c2")).is_none());
     }
 
@@ -722,7 +1027,7 @@ mod testes {
     fn o_icone_mostra_quem_esta_pior() {
         let lista =
             [estado("cheio", Some(90), Via::Bluetooth), estado("vazio", Some(12), Via::SemFio)];
-        assert_eq!(escolher_principal(&lista).unwrap().chave, "vazio");
+        assert_eq!(escolher_principal(&lista, "").unwrap().chave, "vazio");
     }
 
     #[test]
@@ -731,6 +1036,30 @@ mod testes {
             estado("desligado", Some(3), Via::Desligado),
             estado("ligado", Some(80), Via::Bluetooth),
         ];
-        assert_eq!(escolher_principal(&lista).unwrap().chave, "ligado");
+        assert_eq!(escolher_principal(&lista, "").unwrap().chave, "ligado");
+    }
+
+    #[test]
+    fn leitura_antiga_ou_cabo_sem_leitura_ficam_por_ultimo() {
+        let no_cabo_com_8_de_ontem =
+            EstadoDoControle { leitura_antiga: true, ..estado("ontem", Some(8), Via::Cabo) };
+        let lista = [
+            estado("cabo", None, Via::Cabo),
+            no_cabo_com_8_de_ontem,
+            estado("jogando", Some(15), Via::Bluetooth),
+        ];
+        assert_eq!(escolher_principal(&lista, "").unwrap().chave, "jogando");
+        assert_eq!(escolher_principal(&lista[..2], "").unwrap().chave, "ontem");
+    }
+
+    #[test]
+    fn o_controle_fixado_manda_enquanto_estiver_ligado() {
+        let lista =
+            [estado("pior", Some(12), Via::Bluetooth), estado("fixado", Some(90), Via::SemFio)];
+        assert_eq!(escolher_principal(&lista, "fixado").unwrap().chave, "fixado");
+
+        let desligou =
+            [estado("pior", Some(12), Via::Bluetooth), estado("fixado", Some(90), Via::Desligado)];
+        assert_eq!(escolher_principal(&desligou, "fixado").unwrap().chave, "pior");
     }
 }

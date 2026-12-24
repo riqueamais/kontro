@@ -66,8 +66,9 @@ fn secao_xinput(t: &mut String) {
         }
     }
     let _ = writeln!(t, "   slots ocupados: {:?}", xinput::slots_conectados());
-    let _ = writeln!(t, "   algum no cabo : {}", xinput::alguem_no_cabo());
-    let _ = writeln!(t, "   algum na bateria: {}", xinput::alguem_na_bateria());
+    let alimentacao = xinput::alimentacao();
+    let _ = writeln!(t, "   algum no cabo : {}", alimentacao.algum_no_cabo);
+    let _ = writeln!(t, "   algum na bateria: {}", alimentacao.algum_na_bateria);
     let _ = writeln!(t);
 }
 
